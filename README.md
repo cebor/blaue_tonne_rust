@@ -38,7 +38,9 @@ blaue_tonne_rust/
 │   ├── test_errors.rs            # AppError → HTTP response tests
 │   └── fixtures/
 │       ├── lk_rosenheim_2026.pdf
-│       └── lk_rosenheim_2027.pdf
+│       ├── lk_rosenheim_2027.pdf
+│       ├── stadt_rosenheim_2026.pdf
+│       └── stadt_rosenheim_2027.pdf
 ├── plans.yaml                    # Configuration: PDF URLs
 ├── Cargo.toml
 ├── Dockerfile                    # Multi-stage Docker build
@@ -46,11 +48,11 @@ blaue_tonne_rust/
 ```
 
 **Key Files:**
-- `src/handlers.rs` – HTTP handlers (`health_check`, `lk_rosenheim_handler`, `districts_handler`)
+- `src/handlers.rs` – HTTP handlers (`health_check`, `lk_rosenheim_handler`, `districts_handler`, `rosenheim_handler`, `zones_handler`)
 - `src/index.rs` – `DistrictIndex` and `build_index`, which reads every plan once at startup
-- `src/state.rs` – `AppState`, an `Arc<DistrictIndex>` and nothing else
-- `src/pdf_parser.rs` – PDF text extraction via `pdf_oxide`, row reconstruction, date parsing
-- `plans.yaml` – Single-source config for the plan PDF URLs
+- `src/state.rs` – `AppState`: one `Arc<DistrictIndex>` per area (Landkreis districts, Stadt zones) and nothing else
+- `src/pdf_parser.rs` – PDF text extraction via `pdf_oxide`, row reconstruction, date parsing; `index_districts` (Landkreis layout) and `index_zones` (Stadt layout)
+- `plans.yaml` – Single-source config for the plan PDF URLs, one list per area
 
 **Startup:** the plans are read before the listener binds — from the on-disk cache when a copy is still fresh, from the source otherwise. A plan that can be read from neither is fatal: the process logs the reason and exits 1 rather than starting with an index that would answer some districts short of their dates for the rest of its lifetime. Two exceptions:
 
@@ -92,6 +94,24 @@ GET /lk_rosenheim/districts
 
 Returns a JSON array of every district name the dates endpoint answers for, as printed in the plans, sorted.
 
+### Get Collection Dates (Stadt Rosenheim)
+```bash
+GET /rosenheim?zone=<n>
+```
+
+Returns a JSON array of ISO-8601 datetime strings for the requested collection zone (`1`–`6`). Same response codes as above: 400 for a missing or blank `zone`, 404 (`Zone not found`) for a zone in none of the configured plans. Which street lies in which zone is not part of the service.
+
+```bash
+curl 'http://localhost:8080/rosenheim?zone=3'
+```
+
+### List Zones
+```bash
+GET /rosenheim/zones
+```
+
+Returns a JSON array of every zone the Stadt dates endpoint answers for, sorted.
+
 ### Health Check
 ```bash
 GET /health
@@ -106,7 +126,7 @@ GET /docs                   # Swagger UI
 GET /docs/openapi.json      # OpenAPI JSON spec
 ```
 
-`district` is documented as an enum of the districts the running process actually indexed, so "Try it out" offers them as a dropdown rather than a free-text field. The list comes from the index, not from a constant — it changes with `plans.yaml`, on restart.
+`district` and `zone` are documented as enums of the names the running process actually indexed, so "Try it out" offers them as a dropdown rather than a free-text field. The lists come from the indexes, not from constants — they change with `plans.yaml`, on restart.
 
 ## Development
 
@@ -181,11 +201,13 @@ Use a **named volume**, as above: Docker copies `/cache`'s ownership from the im
 Edit `plans.yaml` to add or modify PDF sources:
 
 ```yaml
-plans:
-  - "https://example.com/schedule.pdf"
+landkreis:
+  - "https://example.com/lk_schedule.pdf"
+stadt:
+  - "https://example.com/stadt_schedule.pdf"
 ```
 
-A plan **is** a URL — the config is a list of them and nothing else. Every page of a PDF is read, and a page without a district table contributes nothing, so there is no page selection to keep in sync with the document. A key the service does not read aborts startup rather than being ignored, so a leftover setting cannot look like it still has an effect.
+A plan **is** a URL — the config is two lists of them, one per area, and nothing else. The key decides the parser: `landkreis` plans are read as a district table, `stadt` plans as a `Zone N` column table. Both keys are required, and each area must yield at least one entry or startup fails — so a URL filed under the wrong key is caught at boot. Every page of a PDF is read, and a page without a matching table contributes nothing, so there is no page selection to keep in sync with the document. A key the service does not read (including the former single `plans:` list) aborts startup rather than being ignored, so a leftover setting cannot look like it still has an effect.
 
 The config path can be overridden with the `PLANS_PATH` env var. Changes take effect on the next restart — the plans are read once, when the process starts.
 

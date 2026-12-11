@@ -14,7 +14,7 @@ use reqwest::Client;
 use crate::cache::PdfCache;
 use crate::download::download_pdf;
 use crate::errors::PlanError;
-use crate::pdf_parser::{District, DistrictKey, index_districts};
+use crate::pdf_parser::{Area, District, DistrictKey};
 
 /// Whole-exchange timeout for fetching one plan PDF at startup.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -116,6 +116,7 @@ struct LoadedPlan {
 /// `cache` is consulted before every download, and is used as a fallback when a
 /// download fails.
 pub async fn build_index(
+    area: Area,
     plan_urls: &[String],
     cache: &PdfCache,
 ) -> Result<DistrictIndex, PlanError> {
@@ -129,10 +130,11 @@ pub async fn build_index(
     let mut plans_indexed = 0usize;
 
     for url in plan_urls {
-        let Some(plan) = load_plan(&client, cache, url).await? else {
+        let Some(plan) = load_plan(area, &client, cache, url).await? else {
             continue;
         };
         tracing::info!(
+            area = area.as_str(),
             %url,
             source = plan.source.as_str(),
             age_secs = plan.age.as_secs(),
@@ -147,8 +149,9 @@ pub async fn build_index(
     // "District not found" for every name in the county.
     if plans_indexed == 0 {
         return Err(PlanError::failed(format!(
-            "none of the {} configured plan(s) could be read",
-            plan_urls.len()
+            "none of the {} configured {} plan(s) could be read",
+            plan_urls.len(),
+            area.as_str()
         )));
     }
 
@@ -156,7 +159,8 @@ pub async fn build_index(
     // different document now. Same consequence, hence its own message.
     if index.is_empty() {
         return Err(PlanError::failed(format!(
-            "the {plans_indexed} plan(s) read carried no districts"
+            "the {plans_indexed} {} plan(s) read carried no districts",
+            area.as_str()
         )));
     }
 
@@ -166,11 +170,12 @@ pub async fn build_index(
 /// Fresh cache entry, else the source, else an expired cache entry.
 /// `Ok(None)`: retired upstream (404).
 async fn load_plan(
+    area: Area,
     client: &Client,
     cache: &PdfCache,
     url: &str,
 ) -> Result<Option<LoadedPlan>, PlanError> {
-    if let Some(plan) = fresh_cached_plan(cache, url).await {
+    if let Some(plan) = fresh_cached_plan(area, cache, url).await {
         return Ok(Some(plan));
     }
 
@@ -178,7 +183,7 @@ async fn load_plan(
         Ok(bytes) => {
             // Parse before write, so bytes that will not parse never reach the
             // cache.
-            let districts = parse_plan(url, bytes.clone()).await?;
+            let districts = parse_plan(area, url, bytes.clone()).await?;
             cache.put(url, &bytes);
             Ok(Some(LoadedPlan {
                 districts,
@@ -197,7 +202,7 @@ async fn load_plan(
             Ok(None)
         }
 
-        Err(download_error) => stale_cached_plan(cache, url, download_error)
+        Err(download_error) => stale_cached_plan(area, cache, url, download_error)
             .await
             .map(Some),
     }
@@ -205,9 +210,9 @@ async fn load_plan(
 
 /// A cached copy within its TTL. One that will not parse means the entry is bad
 /// rather than the plan: WARN, and `None` so the caller refetches.
-async fn fresh_cached_plan(cache: &PdfCache, url: &str) -> Option<LoadedPlan> {
+async fn fresh_cached_plan(area: Area, cache: &PdfCache, url: &str) -> Option<LoadedPlan> {
     let cached = cache.get(url).filter(|c| c.fresh)?;
-    match parse_plan(url, cached.bytes).await {
+    match parse_plan(area, url, cached.bytes).await {
         Ok(districts) => Some(LoadedPlan {
             districts,
             source: PlanSource::Cache,
@@ -224,6 +229,7 @@ async fn fresh_cached_plan(cache: &PdfCache, url: &str) -> Option<LoadedPlan> {
 /// only signal that this happened. Without a usable copy, `download_error` is
 /// returned — the failed fetch is the cause, not the parse.
 async fn stale_cached_plan(
+    area: Area,
     cache: &PdfCache,
     url: &str,
     download_error: PlanError,
@@ -232,7 +238,7 @@ async fn stale_cached_plan(
         return Err(download_error);
     };
 
-    match parse_plan(url, stale.bytes).await {
+    match parse_plan(area, url, stale.bytes).await {
         Ok(districts) => {
             tracing::warn!(
                 %url,
@@ -263,10 +269,11 @@ async fn stale_cached_plan(
 /// third-party bytes and a panic in it arrives here as a `JoinError`, becoming a
 /// `PlanError` instead of a backtrace on stderr and exit 101.
 async fn parse_plan(
+    area: Area,
     url: &str,
     pdf_bytes: Bytes,
 ) -> Result<HashMap<DistrictKey, District>, PlanError> {
-    tokio::task::spawn_blocking(move || index_districts(&pdf_bytes))
+    tokio::task::spawn_blocking(move || area.index_plan(&pdf_bytes))
         .await
         .unwrap_or_else(|e| Err(PlanError::failed(format!("PDF parse task failed: {e}"))))
         .map_err(|e| PlanError::failed(format!("{url}: {e}")))

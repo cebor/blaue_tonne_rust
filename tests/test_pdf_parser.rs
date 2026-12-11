@@ -1,10 +1,10 @@
 use chrono::Datelike;
 
 use blaue_tonne_rust::errors::PlanError;
-use blaue_tonne_rust::pdf_parser::{DistrictKey, index_districts};
+use blaue_tonne_rust::pdf_parser::{DistrictKey, index_districts, index_zones};
 
 mod common;
-use common::{blank_pdf_bytes, key, plan_fixture_bytes};
+use common::{blank_pdf_bytes, key, plan_fixture_bytes, stadt_fixture_bytes};
 
 /// Every committed plan; each runs through the same assertions.
 const FIXTURE_YEARS: [u16; 2] = [2026, 2027];
@@ -313,4 +313,65 @@ fn test_district_key_is_idempotent() {
 fn test_a_pdf_without_a_district_table_indexes_nothing() {
     let index = index_districts(&blank_pdf_bytes()).expect("a blank PDF must still parse");
     assert!(index.is_empty(), "expected no districts, got: {index:?}");
+}
+
+// --- Stadt Rosenheim: zones are table columns ---
+
+#[test]
+fn test_every_zone_of_the_stadt_plan_is_indexed() {
+    let expected: std::collections::HashSet<DistrictKey> = ["1", "2", "3", "4", "5", "6"]
+        .into_iter()
+        .map(key)
+        .collect();
+    for year in FIXTURE_YEARS {
+        let index = index_zones(&stadt_fixture_bytes(year))
+            .unwrap_or_else(|e| panic!("{year} Stadt fixture failed to index: {e:?}"));
+        let keys: std::collections::HashSet<DistrictKey> = index.keys().cloned().collect();
+        assert_eq!(keys, expected, "{year}");
+        for (zone, entry) in &index {
+            assert_eq!(entry.dates.len(), 13, "{year} zone {zone:?}");
+        }
+    }
+}
+
+#[test]
+fn test_zone_dates_are_read_column_by_column() {
+    let dates_of = |year, zone| -> Vec<String> {
+        index_zones(&stadt_fixture_bytes(year))
+            .expect("Stadt fixture must parse")
+            .remove(&key(zone))
+            .unwrap_or_else(|| panic!("zone {zone} missing in {year}"))
+            .dates
+            .iter()
+            .map(|d| d.format("%d.%m.%y").to_string())
+            .collect()
+    };
+
+    assert_eq!(
+        dates_of(2026, "1"),
+        [
+            "09.01.26", "06.02.26", "06.03.26", "02.04.26", "30.04.26", "29.05.26", "26.06.26",
+            "24.07.26", "21.08.26", "18.09.26", "16.10.26", "13.11.26", "11.12.26",
+        ]
+    );
+    // 08.05.27 is a Saturday: a holiday shift, still in zone 6's column.
+    assert_eq!(
+        dates_of(2027, "6"),
+        [
+            "15.01.27", "12.02.27", "12.03.27", "09.04.27", "08.05.27", "04.06.27", "02.07.27",
+            "30.07.27", "27.08.27", "24.09.27", "22.10.27", "19.11.27", "17.12.27",
+        ]
+    );
+}
+
+// With the empty-index guard, a plan URL filed under the wrong area fails startup.
+#[test]
+fn test_each_parser_finds_nothing_in_the_other_areas_plan() {
+    let zones = index_zones(&plan_fixture_bytes(2026)).expect("LK fixture must parse");
+    assert!(zones.is_empty(), "zones in the LK plan: {zones:?}");
+    let districts = index_districts(&stadt_fixture_bytes(2026)).expect("Stadt fixture must parse");
+    assert!(
+        districts.is_empty(),
+        "districts in the Stadt plan: {districts:?}"
+    );
 }

@@ -5,13 +5,14 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// `plans` is a list of PDF URLs and nothing else — `index_districts` reads
-/// every page of a plan, so there is no per-plan setting left to carry.
-/// `deny_unknown_fields` keeps a stray top-level key from being ignored.
+/// The plan PDF URLs of `plans.yaml`, one list per area. Both keys are
+/// required; `deny_unknown_fields` rejects anything else, including the
+/// former single `plans:` list.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
-    plans: Vec<String>,
+pub struct Plans {
+    pub landkreis: Vec<String>,
+    pub stadt: Vec<String>,
 }
 
 /// Why `plans.yaml` could not be loaded.
@@ -60,14 +61,14 @@ fn validate_plan_url(url: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Read `plans.yaml` into the list of plan PDF URLs, every one of them validated.
-pub fn load_plans(path: &Path) -> Result<Vec<String>, ConfigError> {
+/// Read `plans.yaml` into the plan PDF URLs per area, every one of them validated.
+pub fn load_plans(path: &Path) -> Result<Plans, ConfigError> {
     let content = fs::read_to_string(path)?;
-    let config: Config = serde_yaml_ng::from_str(&content)?;
-    for url in &config.plans {
+    let plans: Plans = serde_yaml_ng::from_str(&content)?;
+    for url in plans.landkreis.iter().chain(&plans.stadt) {
         validate_plan_url(url)?;
     }
-    Ok(config.plans)
+    Ok(plans)
 }
 
 /// The two default routes, which together cover every address. `*` expands to

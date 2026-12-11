@@ -45,11 +45,17 @@ Row reconstruction in `src/pdf_parser.rs` sorts `pdf_oxide` spans by Y descendin
 
 The cost: a district whose two date rows straddle a page break would be dropped. No plan has ever been laid out that way; each district block is kept together in a column.
 
+### Stadt Rosenheim plans: zones are columns
+
+`index_zones` reads the Stadt layout: a header row of `"Zone N"` cells, then date rows (weekday span + `dd.mm.yy` span per zone) up to the first row without dates. Each `Cell` carries its span's horizontal centre (`center_x`), and a date goes to the header cell nearest to it by X. Weekday cells do not parse as dates and are skipped. A column with no dates is not indexed, so no zone ever answers `200 []`. The zone number is the entry's `name` and key; the street→zone map is not in the PDF.
+
+`pdf_parser::Area` (`Landkreis` / `Stadt`) picks the parser via `Area::index_plan`. Each parser finds nothing in the other area's PDF (`test_each_parser_finds_nothing_in_the_other_areas_plan`), so with the empty-index guard a URL filed under the wrong `plans.yaml` key fails startup.
+
 ## The index is built at startup
 
-`build_index` (`src/index.rs`) downloads and parses every plan once, before `main` binds the listener. `AppState` holds nothing but the resulting `Arc<DistrictIndex>`; the `reqwest::Client` is local to the build, because after it returns the service does no network I/O. A request is `index.lookup(&DistrictKey::new(name)?)` and nothing else.
+`build_index(area, urls, cache)` (`src/index.rs`) downloads and parses every plan of one area once, before `main` binds the listener. `AppState::build` calls it for `Area::Landkreis` and then `Area::Stadt`; `AppState` holds nothing but the two resulting `Arc<DistrictIndex>`es (`landkreis`, `stadt`). The `reqwest::Client` is local to the build, because after it returns the service does no network I/O. A request is `lookup_dates(index, name, not_found)` — `index.lookup(&DistrictKey::new(name)?)` and nothing else. Each area's emptiness guards run separately, so a `stadt: []` refuses to start.
 
-`DistrictIndex::names()` returns the printed names, sorted, and has two callers: `build_router`, which hands them to `ApiDoc::with_districts`, and `handlers::districts_handler` (`GET /lk_rosenheim/districts`), which sorts them again per request — ~50 names, not worth a second copy in `AppState`. Sorted because a `HashMap`-ordered dropdown would reshuffle on every start; sorted by code point, so umlaut initials land after `Z` — deterministic is what a dropdown needs, and collation is not worth a dependency.
+`DistrictIndex::names()` returns the printed names, sorted, and has two callers per area: `build_router`, which hands both lists to `ApiDoc::with_indexed_names`, and `districts_handler` / `zones_handler` (`GET /lk_rosenheim/districts`, `GET /rosenheim/zones`), which sort them again per request — ~50 names, not worth a second copy in `AppState`. Sorted because a `HashMap`-ordered dropdown would reshuffle on every start; sorted by code point, so umlaut initials land after `Z` — deterministic is what a dropdown needs, and collation is not worth a dependency.
 
 **A plan that can be read from neither the source nor the cache is fatal.** There is no second attempt at request time, so starting anyway would serve a district short of its dates for the lifetime of the process. `main` logs the fault at ERROR (`exiting error=…`) and exits 1.
 
@@ -90,7 +96,7 @@ If the stale copy does not parse either, the **download** error is returned, not
 **One INFO line per indexed plan**, from a single callsite at the end of the loop body:
 
 ```
-indexed plan url=… source="cache" age_secs=9 districts=52
+indexed plan area="landkreis" url=… source="cache" age_secs=9 districts=50
 ```
 
 `source` is `url`, `cache`, or `stale-cache`; `age_secs` is 0 for `url` and the file's age otherwise. A *field* rather than three different messages, so "downloaded or read off disk?" is answerable by filtering. `test_a_second_start_reads_the_plan_from_disk_and_makes_no_request` asserts on the two values, so the field is part of the interface. `stale-cache` comes *in addition to* the WARN, which stays.
@@ -113,10 +119,11 @@ Both live in `src/errors.rs`. A new variant belongs in `AppError` only if a clie
 
 | Variant | Status | Client sees | Meaning |
 |---------|--------|-------------|---------|
-| `BadRequest` | 400 | Invalid or missing query parameter | Missing/undeserializable `district`, or one that is empty after normalization |
-| `DistrictNotFound` | 404 | District not found | The district is in no plan |
+| `BadRequest` | 400 | Invalid or missing query parameter | Missing/undeserializable `district`/`zone`, or one that is empty after normalization |
+| `DistrictNotFound` | 404 | District not found | The district is in no Landkreis plan |
+| `ZoneNotFound` | 404 | Zone not found | The zone is in no Stadt plan |
 
-That is the complete list, because the route is: normalize, reject `""`, look up. The `#[utoipa::path]` annotation lists 200/400/404 to match.
+That is the complete list, because each dates route is: normalize, reject `""`, look up. The `#[utoipa::path]` annotations list 200/400/404 to match.
 
 **`PlanError` is what reading a plan can fail with**, and it never becomes a response — `build_index` runs before the listener binds, and `main` logs the fault and exits 1.
 
@@ -135,13 +142,13 @@ Keeping startup faults out of `AppError` is what lets `IntoResponse` carry statu
 
 **Nothing a client can observe may reveal that this service fetches and parses PDFs from a third party** — not the message, not the status code, not the `/docs` response descriptions. It holds by construction: no `AppError` variant has a plan URL to leak. `test_no_variant_discloses_the_data_source` covers what may be *added*; `assert_every_variant_is_covered` next to it is an exhaustive `match` that stops compiling when `AppError` grows.
 
-`lk_rosenheim_handler` takes `Result<Query<DistrictQuery>, QueryRejection>` rather than a bare `Query`, so the 400 also becomes an `AppError` — axum's own rejection is a plain-text body, which would be the one response not matching the documented `ErrorDetail` schema.
+`lk_rosenheim_handler` and `rosenheim_handler` take `Result<Query<…>, QueryRejection>` rather than a bare `Query`, so the 400 also becomes an `AppError` — axum's own rejection is a plain-text body, which would be the one response not matching the documented `ErrorDetail` schema. A miss is `DistrictNotFound` on `/lk_rosenheim` and `ZoneNotFound` on `/rosenheim`, both 404.
 
 ## `/docs` offers the districts it indexed
 
-`ApiDoc::with_districts` (`src/openapi.rs`) takes the doc the derive macro built and replaces the `district` parameter's schema with a string `enum` of the indexed names. Swagger UI renders an `enum` on a query parameter as a dropdown, so "Try it out" becomes a pick list instead of a free-text field.
+`ApiDoc::with_indexed_names` (`src/openapi.rs`) takes the doc the derive macro built and, via `restrict_to`, replaces the `district` parameter of `/lk_rosenheim` and the `zone` parameter of `/rosenheim` with a string `enum` of the indexed names. Swagger UI renders an `enum` on a query parameter as a dropdown, so "Try it out" becomes a pick list instead of a free-text field.
 
-**It is patched at runtime rather than declared in the `#[openapi]` attribute** because the district list is *data* — it comes out of the PDFs. A constant in `src/` would be a second source of truth that drifts from the plans, and the one that exists (`DISTRICTS` in `tests/test_pdf_parser.rs`) is a test's assertion, not the service's data. `build_router` passes `state.index.names()`, so what `/docs` offers is what this process can answer.
+**It is patched at runtime rather than declared in the `#[openapi]` attribute** because the district list is *data* — it comes out of the PDFs. A constant in `src/` would be a second source of truth that drifts from the plans, and the one that exists (`DISTRICTS` in `tests/test_pdf_parser.rs`) is a test's assertion, not the service's data. `build_router` passes `state.landkreis.names()` and `state.stadt.names()`, so what `/docs` offers is what this process can answer.
 
 Only the schema is replaced; the parameter's description and everything else about the operation stay as the macro produced them. The empty-list guard is for a hand-built doc only — `build_index` refuses to start with an empty index — because an `enum` with no values is a parameter no value satisfies.
 
@@ -155,9 +162,9 @@ Which test binary owns which failure mode, the deliberate coverage gaps, and the
 
 ## `plans.yaml`
 
-**A plan is a URL and nothing else** — literally: `plans` deserializes into `Vec<String>`, there is no `Plan` struct, and `build_index` takes `&[String]`. `index_districts` reads every page of the PDF, from `0..doc.page_count()`. There is no page selection to configure, because the row shape already is the filter: a page carrying no district table produces no name row between two date rows and contributes nothing. That also means no config value can fall out of step with a re-paginated PDF.
+**A plan is a URL and nothing else** — literally: `config::Plans { landkreis: Vec<String>, stadt: Vec<String> }`, there is no `Plan` struct, and `build_index` takes `&[String]`. The key a URL is listed under is its `Area`, which picks the parser. Both parsers read every page of the PDF, from `0..doc.page_count()`. There is no page selection to configure, because the row shape already is the filter: a page carrying no matching table contributes nothing. That also means no config value can fall out of step with a re-paginated PDF.
 
-`Config` carries `#[serde(deny_unknown_fields)]`, so a top-level key the service does not read aborts startup instead of being silently ignored, and a plan written as a mapping (`- url: …`) fails on the type rather than being half-read. `test_load_plans_rejects_a_top_level_key_the_service_does_not_read` and `test_load_plans_rejects_a_plan_written_as_a_mapping` pin both.
+`Plans` carries `#[serde(deny_unknown_fields)]` and no `#[serde(default)]`: both keys are required, a top-level key the service does not read — including the former single `plans:` list — aborts startup instead of being silently ignored, and a plan written as a mapping (`- url: …`) fails on the type rather than being half-read. `test_load_plans_rejects_a_top_level_key_the_service_does_not_read`, `test_load_plans_rejects_the_former_single_list`, `test_load_plans_requires_both_areas` and `test_load_plans_rejects_a_plan_written_as_a_mapping` pin these.
 
 `test_every_page_of_the_document_is_read` in `test_pdf_parser.rs` asserts on a district from each page of the fixture, so an index that stopped early fails.
 

@@ -9,9 +9,15 @@ use crate::errors::PlanError;
 const DATE_LENGTH: usize = 8;
 const Y_TOLERANCE: f32 = 5.0;
 
+/// One span of a row: its text and the horizontal centre of its box.
+struct Cell {
+    text: String,
+    center_x: f32,
+}
+
 /// One reconstructed table row: its cells left to right, and the dates they carry.
 struct Row {
-    cells: Vec<String>,
+    cells: Vec<Cell>,
     dates: Vec<NaiveDate>,
 }
 
@@ -37,20 +43,25 @@ fn page_rows(doc: &PdfDocument, page_idx: usize) -> Result<Vec<Row>, PlanError> 
             .then(a.bbox.x.total_cmp(&b.bbox.x))
     });
 
-    let mut lines: Vec<(f32, Vec<String>)> = Vec::new();
+    let mut lines: Vec<(f32, Vec<Cell>)> = Vec::new();
     for span in spans {
+        let y = span.bbox.y;
+        let cell = Cell {
+            center_x: span.bbox.x + span.bbox.width / 2.0,
+            text: span.text,
+        };
         if let Some((line_y, cells)) = lines.last_mut()
-            && (span.bbox.y - *line_y).abs() <= Y_TOLERANCE
+            && (y - *line_y).abs() <= Y_TOLERANCE
         {
-            cells.push(span.text);
+            cells.push(cell);
             continue;
         }
-        lines.push((span.bbox.y, vec![span.text]));
+        lines.push((y, vec![cell]));
     }
     Ok(lines
         .into_iter()
         .map(|(_, cells)| Row {
-            dates: parse_dates_from_row(&cells),
+            dates: cells.iter().filter_map(|c| parse_date(&c.text)).collect(),
             cells,
         })
         .collect())
@@ -64,11 +75,6 @@ fn parse_date(cell: &str) -> Option<NaiveDate> {
     // Counting bytes would split multi-byte text like "Größe" mid-character.
     let start = cell.char_indices().rev().nth(DATE_LENGTH - 1)?.0;
     NaiveDate::parse_from_str(&cell[start..], "%d.%m.%y").ok()
-}
-
-/// Parse all dates from a row of cells.
-fn parse_dates_from_row(row: &[String]) -> Vec<NaiveDate> {
-    row.iter().filter_map(|cell| parse_date(cell)).collect()
 }
 
 /// One district as a plan carries it.
@@ -115,7 +121,13 @@ fn sandwiched_district(above: &Row, row: &Row, below: &Row) -> Option<(DistrictK
     }
     // Cells join without a separator: a split name is split mid-word
     // ("Großkaro" + "linenfeld 1"), never at a space.
-    let name = row.cells.concat().trim().to_string();
+    let name = row
+        .cells
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect::<String>()
+        .trim()
+        .to_string();
     let key = DistrictKey::new(&name)?;
     // Row above: first half of the year; row below: second half.
     let dates = above.dates.iter().chain(&below.dates).copied().collect();
@@ -131,11 +143,7 @@ fn sandwiched_district(above: &Row, row: &Row, below: &Row) -> Option<(DistrictK
 /// A page carrying no district table contributes nothing, which is why there is
 /// no page selection to configure: the row shape is the filter.
 pub fn index_districts(pdf_bytes: &[u8]) -> Result<HashMap<DistrictKey, District>, PlanError> {
-    let doc = PdfDocument::from_bytes(pdf_bytes.to_vec())
-        .map_err(|e| PlanError::failed(e.to_string()))?;
-    let page_count = doc
-        .page_count()
-        .map_err(|e| PlanError::failed(format!("could not count the pages: {e}")))?;
+    let (doc, page_count) = open_plan(pdf_bytes)?;
 
     let mut index: HashMap<DistrictKey, District> = HashMap::new();
 
@@ -152,6 +160,119 @@ pub fn index_districts(pdf_bytes: &[u8]) -> Result<HashMap<DistrictKey, District
     }
 
     Ok(index)
+}
+
+/// Parse a plan PDF and count its pages.
+fn open_plan(pdf_bytes: &[u8]) -> Result<(PdfDocument, usize), PlanError> {
+    let doc = PdfDocument::from_bytes(pdf_bytes.to_vec())
+        .map_err(|e| PlanError::failed(e.to_string()))?;
+    let page_count = doc
+        .page_count()
+        .map_err(|e| PlanError::failed(format!("could not count the pages: {e}")))?;
+    Ok((doc, page_count))
+}
+
+/// The number of a `"Zone N"` header cell: `"Zone 3"` → `"3"`. `None` for
+/// anything else, including `"Zone"` alone and prose that mentions a zone.
+fn zone_number(text: &str) -> Option<&str> {
+    let number = text.trim().strip_prefix("Zone")?.trim();
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(number)
+}
+
+/// One zone column of a header row and the dates collected under it.
+struct ZoneColumn {
+    number: String,
+    center_x: f32,
+    dates: Vec<NaiveDate>,
+}
+
+/// Read every zone of a Stadt plan PDF, over every page of it.
+///
+/// Zones are table columns: a header row carries `"Zone N"` cells, and the
+/// date rows below it, up to the first row without dates, belong to it. Each
+/// date goes to the header cell nearest to it by X (the first one on a tie).
+/// The zone number is the entry's name. A column without dates is not indexed;
+/// a page without a `Zone N` header contributes nothing. First occurrence wins.
+pub fn index_zones(pdf_bytes: &[u8]) -> Result<HashMap<DistrictKey, District>, PlanError> {
+    let (doc, page_count) = open_plan(pdf_bytes)?;
+
+    let mut index: HashMap<DistrictKey, District> = HashMap::new();
+
+    for page_idx in 0..page_count {
+        let page = page_rows(&doc, page_idx)?;
+        let mut rows = page.iter().peekable();
+        while let Some(row) = rows.next() {
+            let mut columns: Vec<ZoneColumn> = row
+                .cells
+                .iter()
+                .filter_map(|c| {
+                    Some(ZoneColumn {
+                        number: zone_number(&c.text)?.to_string(),
+                        center_x: c.center_x,
+                        dates: Vec::new(),
+                    })
+                })
+                .collect();
+            if columns.is_empty() {
+                continue;
+            }
+
+            while let Some(date_row) = rows.next_if(|r| r.has_dates()) {
+                for cell in &date_row.cells {
+                    let Some(date) = parse_date(&cell.text) else {
+                        continue;
+                    };
+                    let x = cell.center_x;
+                    if let Some(column) = columns
+                        .iter_mut()
+                        .min_by(|a, b| (a.center_x - x).abs().total_cmp(&(b.center_x - x).abs()))
+                    {
+                        column.dates.push(date);
+                    }
+                }
+            }
+
+            for column in columns {
+                if column.dates.is_empty() {
+                    continue;
+                }
+                let Some(key) = DistrictKey::new(&column.number) else {
+                    continue;
+                };
+                index.entry(key).or_insert(District {
+                    name: column.number,
+                    dates: column.dates,
+                });
+            }
+        }
+    }
+
+    Ok(index)
+}
+
+/// Which county area a plan covers, and so which layout its parser expects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    Landkreis,
+    Stadt,
+}
+
+impl Area {
+    /// `"landkreis"` / `"stadt"`: the plans.yaml key, and the `area` log field.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Landkreis => "landkreis",
+            Self::Stadt => "stadt",
+        }
+    }
+
+    /// [`index_districts`] for Landkreis, [`index_zones`] for Stadt.
+    pub fn index_plan(self, pdf_bytes: &[u8]) -> Result<HashMap<DistrictKey, District>, PlanError> {
+        match self {
+            Self::Landkreis => index_districts(pdf_bytes),
+            Self::Stadt => index_zones(pdf_bytes),
+        }
+    }
 }
 
 #[cfg(test)]

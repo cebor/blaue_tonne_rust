@@ -30,13 +30,16 @@ pub enum AppError {
     /// The district is in no plan.
     #[error("District not found")]
     DistrictNotFound,
+    /// The zone is in no plan.
+    #[error("Zone not found")]
+    ZoneNotFound,
 }
 
 impl AppError {
     fn status(&self) -> StatusCode {
         match self {
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
-            AppError::DistrictNotFound => StatusCode::NOT_FOUND,
+            AppError::DistrictNotFound | AppError::ZoneNotFound => StatusCode::NOT_FOUND,
         }
     }
 
@@ -46,6 +49,7 @@ impl AppError {
         match self {
             AppError::BadRequest(_) => "Invalid or missing query parameter",
             AppError::DistrictNotFound => "District not found",
+            AppError::ZoneNotFound => "Zone not found",
         }
     }
 }

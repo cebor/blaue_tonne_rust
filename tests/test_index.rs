@@ -4,15 +4,16 @@
 use axum::http::StatusCode;
 
 use blaue_tonne_rust::cache::PdfCache;
+use blaue_tonne_rust::config::Plans;
 use blaue_tonne_rust::errors::PlanError;
-use blaue_tonne_rust::index::build_index;
-use blaue_tonne_rust::pdf_parser::index_districts;
+use blaue_tonne_rust::index::{DistrictIndex, build_index};
+use blaue_tonne_rust::pdf_parser::{Area, index_districts};
 use blaue_tonne_rust::{AppState, MAX_PDF_BYTES};
 
 mod common;
 use common::{
     EventRecorder, blank_pdf_bytes, body_to_json, fixture_pdf_bytes, get, key, mock_fixture,
-    mock_pdf, plan_fixture_bytes,
+    mock_pdf, plan_fixture_bytes, stadt_fixture_bytes,
 };
 
 // --- Happy path ---
@@ -23,6 +24,7 @@ async fn test_index_is_built_from_the_fetched_plan() {
     let _mock = mock_fixture(&mut server, "/schedule.pdf").await;
 
     let index = build_index(
+        Area::Landkreis,
         &[format!("{}/schedule.pdf", server.url())],
         &PdfCache::disabled(),
     )
@@ -55,12 +57,16 @@ async fn test_the_source_is_read_once_and_never_again() {
     let mut server = mockito::Server::new_async().await;
     let mock = mock_fixture(&mut server, "/schedule.pdf").await.expect(1);
 
-    let state = AppState::build(
-        &[format!("{}/schedule.pdf", server.url())],
-        &PdfCache::disabled(),
-    )
-    .await
-    .expect("the fixture plan must index");
+    let state = AppState::from_indexes(
+        build_index(
+            Area::Landkreis,
+            &[format!("{}/schedule.pdf", server.url())],
+            &PdfCache::disabled(),
+        )
+        .await
+        .expect("the fixture plan must index"),
+        DistrictIndex::default(),
+    );
 
     for name in ["Nirgendwo", "xyzzy", "Kolbermoor", "42", "Nirgendwo"] {
         let response = get(state.clone(), &format!("/lk_rosenheim?district={name}")).await;
@@ -90,6 +96,7 @@ async fn test_upstream_server_error_refuses_to_start() {
         .await;
 
     let result = build_index(
+        Area::Landkreis,
         &[format!("{}/broken.pdf", server.url())],
         &PdfCache::disabled(),
     )
@@ -112,6 +119,7 @@ async fn test_wrong_content_type_refuses_to_start() {
         .await;
 
     let result = build_index(
+        Area::Landkreis,
         &[format!("{}/fake.pdf", server.url())],
         &PdfCache::disabled(),
     )
@@ -130,6 +138,7 @@ async fn test_unreachable_host_refuses_to_start() {
     // ".invalid" never resolves (RFC 2606) → an immediate send error rather than
     // a 30 s timeout.
     let result = build_index(
+        Area::Landkreis,
         &["http://nonexistent.invalid/schedule.pdf".to_string()],
         &PdfCache::disabled(),
     )
@@ -148,6 +157,7 @@ async fn test_corrupt_pdf_refuses_to_start() {
     let _mock = mock_pdf(&mut server, "/corrupt.pdf", "not actually a pdf").await;
 
     let result = build_index(
+        Area::Landkreis,
         &[format!("{}/corrupt.pdf", server.url())],
         &PdfCache::disabled(),
     )
@@ -171,6 +181,7 @@ async fn test_oversized_pdf_content_length_refuses_to_start() {
     let _mock = mock_pdf(&mut server, "/huge.pdf", vec![b'x'; MAX_PDF_BYTES + 1]).await;
 
     let result = build_index(
+        Area::Landkreis,
         &[format!("{}/huge.pdf", server.url())],
         &PdfCache::disabled(),
     )
@@ -201,6 +212,7 @@ async fn test_oversized_chunked_pdf_refuses_to_start() {
         .await;
 
     let result = build_index(
+        Area::Landkreis,
         &[format!("{}/huge.pdf", server.url())],
         &PdfCache::disabled(),
     )
@@ -225,6 +237,7 @@ async fn test_retired_plan_is_skipped_with_a_warning() {
 
     let (recorder, _guard) = EventRecorder::install();
     let index = build_index(
+        Area::Landkreis,
         &[
             format!("{}/last-year.pdf", server.url()),
             format!("{}/this-year.pdf", server.url()),
@@ -255,6 +268,7 @@ async fn test_only_plan_retired_refuses_to_start() {
         .await;
 
     let result = build_index(
+        Area::Landkreis,
         &[format!("{}/last-year.pdf", server.url())],
         &PdfCache::disabled(),
     )
@@ -267,7 +281,7 @@ async fn test_only_plan_retired_refuses_to_start() {
 
 #[tokio::test]
 async fn test_no_plans_refuses_to_start() {
-    let result = build_index(&[], &PdfCache::disabled()).await;
+    let result = build_index(Area::Landkreis, &[], &PdfCache::disabled()).await;
     assert!(
         matches!(result, Err(PlanError::Failed(ref d)) if d.contains("none of the 0")),
         "an empty plans.yaml must not start, got: {result:?}"
@@ -283,6 +297,7 @@ async fn test_a_plan_without_districts_refuses_to_start() {
     let _mock = mock_pdf(&mut server, "/blank.pdf", blank_pdf_bytes()).await;
 
     let result = build_index(
+        Area::Landkreis,
         &[format!("{}/blank.pdf", server.url())],
         &PdfCache::disabled(),
     )
@@ -310,7 +325,7 @@ async fn test_dates_from_several_plans_are_concatenated() {
     // The same PDF configured twice: both plans are read, and the second one's
     // dates are appended rather than merged away.
     let url = format!("{}/schedule.pdf", server.url());
-    let index = build_index(&[url.clone(), url], &PdfCache::disabled())
+    let index = build_index(Area::Landkreis, &[url.clone(), url], &PdfCache::disabled())
         .await
         .expect("both plans must index");
 
@@ -345,6 +360,7 @@ async fn test_last_and_next_years_plans_are_served_in_plan_order() {
     }
 
     let index = build_index(
+        Area::Landkreis,
         &[
             format!("{}/2026.pdf", server.url()),
             format!("{}/2027.pdf", server.url()),
@@ -370,14 +386,60 @@ async fn test_plan_url_with_query_string_is_fetched() {
     let mut server = mockito::Server::new_async().await;
     let _mock = mock_fixture(&mut server, "/schedule.pdf?v=2").await;
 
-    let state = AppState::build(
-        &[format!("{}/schedule.pdf?v=2", server.url())],
-        &PdfCache::disabled(),
-    )
-    .await
-    .expect("a query string must not disqualify a plan URL");
+    let state = AppState::from_indexes(
+        build_index(
+            Area::Landkreis,
+            &[format!("{}/schedule.pdf?v=2", server.url())],
+            &PdfCache::disabled(),
+        )
+        .await
+        .expect("a query string must not disqualify a plan URL"),
+        DistrictIndex::default(),
+    );
 
     let response = get(state, "/lk_rosenheim?district=Kolbermoor").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!body_to_json(response).await.as_array().unwrap().is_empty());
+}
+
+// --- Both areas ---
+
+#[tokio::test]
+async fn test_both_areas_are_built_and_served() {
+    let mut server = mockito::Server::new_async().await;
+    let _lk = mock_pdf(&mut server, "/lk.pdf", plan_fixture_bytes(2026)).await;
+    let _stadt = mock_pdf(&mut server, "/stadt.pdf", stadt_fixture_bytes(2026)).await;
+
+    let plans = Plans {
+        landkreis: vec![format!("{}/lk.pdf", server.url())],
+        stadt: vec![format!("{}/stadt.pdf", server.url())],
+    };
+    let state = AppState::build(&plans, &PdfCache::disabled())
+        .await
+        .expect("both areas must index");
+
+    let response = get(state.clone(), "/lk_rosenheim?district=Kolbermoor").await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = get(state, "/rosenheim?zone=3").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_to_json(response).await.as_array().unwrap().len(), 13);
+}
+
+#[tokio::test]
+async fn test_a_stadt_area_without_plans_refuses_to_start() {
+    let mut server = mockito::Server::new_async().await;
+    let _lk = mock_fixture(&mut server, "/lk.pdf").await;
+
+    let plans = Plans {
+        landkreis: vec![format!("{}/lk.pdf", server.url())],
+        stadt: vec![],
+    };
+    let result = AppState::build(&plans, &PdfCache::disabled()).await;
+
+    assert!(
+        matches!(&result, Err(PlanError::Failed(d)) if d.contains("none of the 0 configured stadt")),
+        "{:?}",
+        result.err()
+    );
 }

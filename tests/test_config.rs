@@ -20,18 +20,17 @@ fn write_temp(name: &str, content: &str) -> PathBuf {
 #[test]
 fn test_load_plans_success() {
     let yaml = r#"
-plans:
+landkreis:
   - "https://example.test/a.pdf"
+stadt:
   - "https://example.test/b.pdf"
 "#;
     let path = write_temp("plans_ok", yaml);
     let plans = load_plans(&path).expect("should parse");
     std::fs::remove_file(&path).ok();
 
-    assert_eq!(
-        plans,
-        ["https://example.test/a.pdf", "https://example.test/b.pdf"]
-    );
+    assert_eq!(plans.landkreis, ["https://example.test/a.pdf"]);
+    assert_eq!(plans.stadt, ["https://example.test/b.pdf"]);
 }
 
 #[test]
@@ -49,9 +48,22 @@ fn test_load_plans_invalid_yaml_errors() {
 }
 
 #[test]
-fn test_load_plans_missing_plans_key_errors() {
-    // Valid YAML but missing the required `plans` field.
-    let path = write_temp("plans_nokey", "something_else: 42\n");
+fn test_load_plans_rejects_the_former_single_list() {
+    let path = write_temp(
+        "plans_former",
+        "plans:\n  - \"https://example.test/a.pdf\"\n",
+    );
+    let result = load_plans(&path);
+    std::fs::remove_file(&path).ok();
+    assert!(matches!(result, Err(ConfigError::Yaml(_))), "{result:?}");
+}
+
+#[test]
+fn test_load_plans_requires_both_areas() {
+    let path = write_temp(
+        "plans_one_area",
+        "landkreis:\n  - \"https://example.test/a.pdf\"\n",
+    );
     let result = load_plans(&path);
     std::fs::remove_file(&path).ok();
     assert!(matches!(result, Err(ConfigError::Yaml(_))), "{result:?}");
@@ -61,7 +73,7 @@ fn test_load_plans_missing_plans_key_errors() {
 fn test_load_plans_rejects_a_top_level_key_the_service_does_not_read() {
     // Refused rather than ignored, so a setting cannot sit in the file looking
     // like it has an effect.
-    let yaml = "plans: []\nlog_level: debug\n";
+    let yaml = "landkreis: []\nstadt: []\nlog_level: debug\n";
     let path = write_temp("plans_extra_key", yaml);
     let result = load_plans(&path);
     std::fs::remove_file(&path).ok();
@@ -76,7 +88,7 @@ fn test_load_plans_rejects_a_top_level_key_the_service_does_not_read() {
 fn test_load_plans_rejects_a_plan_written_as_a_mapping() {
     // A plan is a URL string; a mapping in its place is refused rather than
     // half-read, so a config written to the wrong shape fails at startup.
-    let yaml = "plans:\n  - url: \"https://example.test/schedule.pdf\"\n";
+    let yaml = "landkreis:\n  - url: \"https://example.test/schedule.pdf\"\nstadt: []\n";
     let path = write_temp("plans_mapping", yaml);
     let result = load_plans(&path);
     std::fs::remove_file(&path).ok();
@@ -87,7 +99,8 @@ fn test_load_plans_rejects_a_plan_written_as_a_mapping() {
 #[test]
 fn test_load_plans_rejects_non_pdf_url() {
     let yaml = r#"
-plans:
+landkreis: []
+stadt:
   - "https://example.test/schedule.html"
 "#;
     let path = write_temp("plans_not_pdf", yaml);
@@ -102,8 +115,9 @@ plans:
 #[test]
 fn test_load_plans_rejects_non_http_scheme() {
     let yaml = r#"
-plans:
+landkreis:
   - "file:///etc/schedule.pdf"
+stadt: []
 "#;
     let path = write_temp("plans_bad_scheme", yaml);
     let result = load_plans(&path);
@@ -117,8 +131,9 @@ plans:
 #[test]
 fn test_load_plans_rejects_unparseable_url() {
     let yaml = r#"
-plans:
+landkreis:
   - "not a url at all.pdf"
+stadt: []
 "#;
     let path = write_temp("plans_unparseable", yaml);
     let result = load_plans(&path);
@@ -133,13 +148,14 @@ plans:
 fn test_load_plans_accepts_pdf_url_with_query() {
     // The check is on the path, so a cache-busting query is not a config error.
     let yaml = r#"
-plans:
+landkreis:
   - "https://example.test/Abfuhrplan_2027.PDF?v=2#page=3"
+stadt: []
 "#;
     let path = write_temp("plans_query", yaml);
     let plans = load_plans(&path).expect("a query string must not disqualify the URL");
     std::fs::remove_file(&path).ok();
-    assert_eq!(plans.len(), 1);
+    assert_eq!(plans.landkreis.len(), 1);
 }
 
 // --- parse_forwarded_allow_ips ---

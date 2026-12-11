@@ -1,25 +1,33 @@
 use std::sync::Arc;
 
 use crate::cache::PdfCache;
+use crate::config::Plans;
 use crate::errors::PlanError;
 use crate::index::{DistrictIndex, build_index};
+use crate::pdf_parser::Area;
 
-/// The router's state: the district index, and nothing else.
+/// The router's state: one index per area, and nothing else.
 #[derive(Clone)]
 pub struct AppState {
-    pub index: Arc<DistrictIndex>,
+    /// Landkreis districts, keyed by district name.
+    pub landkreis: Arc<DistrictIndex>,
+    /// Stadt Rosenheim zones, keyed by zone number.
+    pub stadt: Arc<DistrictIndex>,
 }
 
 impl AppState {
-    /// Read every configured plan and build the index. Fatal at startup when it
-    /// fails; see [`build_index`].
-    pub async fn build(plan_urls: &[String], cache: &PdfCache) -> Result<Self, PlanError> {
-        Ok(Self::from_index(build_index(plan_urls, cache).await?))
+    /// Read every configured plan and build both indexes. Fatal at startup when
+    /// either fails or comes out empty; see [`build_index`].
+    pub async fn build(plans: &Plans, cache: &PdfCache) -> Result<Self, PlanError> {
+        let landkreis = build_index(Area::Landkreis, &plans.landkreis, cache).await?;
+        let stadt = build_index(Area::Stadt, &plans.stadt, cache).await?;
+        Ok(Self::from_indexes(landkreis, stadt))
     }
 
-    pub fn from_index(index: DistrictIndex) -> Self {
+    pub fn from_indexes(landkreis: DistrictIndex, stadt: DistrictIndex) -> Self {
         Self {
-            index: Arc::new(index),
+            landkreis: Arc::new(landkreis),
+            stadt: Arc::new(stadt),
         }
     }
 }

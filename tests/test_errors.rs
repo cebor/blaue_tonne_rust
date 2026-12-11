@@ -15,6 +15,14 @@ async fn test_district_not_found_response() {
 }
 
 #[tokio::test]
+async fn test_zone_not_found_response() {
+    let response = AppError::ZoneNotFound.into_response();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_to_json(response).await;
+    assert_eq!(body["detail"], "Zone not found");
+}
+
+#[tokio::test]
 async fn test_bad_request_response() {
     let response = AppError::BadRequest("missing field `district`".to_string()).into_response();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -43,6 +51,7 @@ fn assert_every_variant_is_covered(e: &AppError) {
     match e {
         AppError::BadRequest(_) => {}
         AppError::DistrictNotFound => {}
+        AppError::ZoneNotFound => {}
     }
 }
 
@@ -52,6 +61,7 @@ async fn test_no_variant_discloses_the_data_source() {
     let variants = [
         AppError::BadRequest("https://chiemgau-recycling.test/plan.pdf: 500".to_string()),
         AppError::DistrictNotFound,
+        AppError::ZoneNotFound,
     ];
 
     // Each of these would betray the file format, the fetch, or the source.

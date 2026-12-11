@@ -276,7 +276,10 @@ async fn record_trace(uri: &str) -> TraceRecorder {
     let subscriber = tracing_subscriber::registry().with(recorder.clone());
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let app = build_router(AppState::from_index(DistrictIndex::default()), vec![]);
+    let app = build_router(
+        AppState::from_indexes(DistrictIndex::default(), DistrictIndex::default()),
+        vec![],
+    );
     let response = app
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
         .await

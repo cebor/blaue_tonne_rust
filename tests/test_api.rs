@@ -40,9 +40,10 @@ fn fake_dates(district: &str) -> Vec<NaiveDate> {
 
 /// A state holding exactly the given districts, without touching a PDF.
 fn state_with_dates<const N: usize>(entries: [(&str, Vec<NaiveDate>); N]) -> AppState {
-    AppState::from_index(DistrictIndex::from_pairs(
-        entries.map(|(district, dates)| (district.to_string(), dates)),
-    ))
+    AppState::from_indexes(
+        DistrictIndex::from_pairs(entries.map(|(district, dates)| (district.to_string(), dates))),
+        DistrictIndex::default(),
+    )
 }
 
 // --- Health check ---
@@ -232,21 +233,35 @@ api_district_test!(test_api_raubling_3, "Raubling 3");
 
 // --- The documented district parameter ---
 
-/// The `district` parameter's `enum` in the served spec.
-async fn documented_districts(state: AppState) -> Vec<String> {
+/// The `enum` of `parameter` on `GET path` in the served spec.
+async fn documented_enum(state: AppState, path: &str, parameter: &str) -> Vec<String> {
     let spec = body_to_json(get(state, "/docs/openapi.json").await).await;
-    let parameter = spec["paths"]["/lk_rosenheim"]["get"]["parameters"]
+    let documented = spec["paths"][path]["get"]["parameters"]
         .as_array()
         .expect("the operation must document its parameters")
         .iter()
-        .find(|p| p["name"] == "district")
-        .expect("district must be documented");
+        .find(|p| p["name"] == parameter)
+        .unwrap_or_else(|| panic!("{parameter} must be documented"));
 
-    parameter["schema"]["enum"]
+    documented["schema"]["enum"]
         .as_array()
-        .expect("district must be documented as an enum")
+        .unwrap_or_else(|| panic!("{parameter} must be documented as an enum"))
         .iter()
         .map(|v| v.as_str().expect("enum values are strings").to_string())
+        .collect()
+}
+
+async fn documented_districts(state: AppState) -> Vec<String> {
+    documented_enum(state, "/lk_rosenheim", "district").await
+}
+
+async fn json_strings(response: axum::response::Response) -> Vec<String> {
+    body_to_json(response)
+        .await
+        .as_array()
+        .expect("a JSON array")
+        .iter()
+        .map(|v| v.as_str().expect("strings").to_string())
         .collect()
 }
 
@@ -294,4 +309,48 @@ async fn test_the_district_list_is_the_documented_one() {
 
     assert_eq!(listed.len(), 50);
     assert_eq!(listed, documented_districts(state_from_fixture()).await);
+}
+
+// --- GET /rosenheim ---
+
+#[tokio::test]
+async fn test_rosenheim_zone_returns_its_dates() {
+    let response = get(state_from_fixture(), "/rosenheim?zone=1").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let dates = json_strings(response).await;
+
+    assert_eq!(dates.len(), 13);
+    assert_eq!(dates[0], "2026-01-09T00:00:00+00:00");
+    assert_eq!(dates[12], "2026-12-11T00:00:00+00:00");
+}
+
+#[tokio::test]
+async fn test_unknown_zone_returns_404() {
+    let response = get(state_from_fixture(), "/rosenheim?zone=7").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        body_to_json(response).await,
+        serde_json::json!({"detail": "Zone not found"})
+    );
+}
+
+#[tokio::test]
+async fn test_missing_or_blank_zone_returns_400() {
+    for path in ["/rosenheim", "/rosenheim?zone=%20"] {
+        let response = get(state_from_fixture(), path).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn test_the_zone_list_is_the_documented_one() {
+    let response = get(state_from_fixture(), "/rosenheim/zones").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listed = json_strings(response).await;
+
+    assert_eq!(listed, ["1", "2", "3", "4", "5", "6"]);
+    assert_eq!(
+        listed,
+        documented_enum(state_from_fixture(), "/rosenheim", "zone").await
+    );
 }

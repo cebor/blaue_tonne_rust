@@ -23,7 +23,7 @@ const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(3);
 enum Fatal {
     #[error("failed to load the plans config {}: {source}", .path.display())]
     LoadPlans { path: PathBuf, source: ConfigError },
-    #[error("failed to build the district index: {0}")]
+    #[error("failed to build an index: {0}")]
     BuildIndex(#[from] PlanError),
     #[error("failed to bind {addr}: {source}")]
     Bind {
@@ -90,11 +90,19 @@ async fn run(settings: Settings) -> Result<(), Fatal> {
         path: settings.plans_path.clone(),
         source,
     })?;
-    info!(plans = plans.len(), "loaded the plans config");
+    info!(
+        landkreis = plans.landkreis.len(),
+        stadt = plans.stadt.len(),
+        "loaded the plans config"
+    );
 
     let cache = PdfCache::open(settings.cache_dir, settings.cache_ttl);
     let state = AppState::build(&plans, &cache).await?;
-    info!(districts = state.index.len(), "built the district index");
+    info!(
+        districts = state.landkreis.len(),
+        zones = state.stadt.len(),
+        "built the indexes"
+    );
 
     let listener = TcpListener::bind(&settings.bind_addr)
         .await

@@ -1,3 +1,6 @@
-plans:
+landkreis:
   - "https://chiemgau-recycling.de/wp-content/uploads/2025/11/Abfuhrplan_LK_Rosenheim_2026.pdf"
   - "https://chiemgau-recycling.de/wp-content/uploads/2026/12/Abfuhrplan_LK_Rosenheim_2027.pdf"
+stadt:
+  - "https://chiemgau-recycling.de/wp-content/uploads/2025/11/Abfuhrplan-Std-Rosenheim-2026.pdf"
+  - "https://chiemgau-recycling.de/wp-content/uploads/2026/12/Abfuhrplan-Std-Rosenheim-2027.pdf"

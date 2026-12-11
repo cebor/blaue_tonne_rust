@@ -31,12 +31,20 @@ pub fn build_router(state: AppState, forwarded_allow_ips: Vec<IpNet>) -> Router 
     let traced = Router::new()
         .merge(
             SwaggerUi::new("/docs")
-                .url(api_doc_url, ApiDoc::with_districts(state.index.names()))
+                .url(
+                    api_doc_url,
+                    ApiDoc::with_indexed_names(state.landkreis.names(), state.stadt.names()),
+                )
                 .config(api_doc_config),
         )
         .route("/", get(handlers::redirect_to_docs))
-        .route(handlers::DATES_PATH, get(handlers::lk_rosenheim_handler))
-        .route(handlers::DISTRICTS_PATH, get(handlers::districts_handler))
+        .route(handlers::LK_DATES_PATH, get(handlers::lk_rosenheim_handler))
+        .route(
+            handlers::LK_DISTRICTS_PATH,
+            get(handlers::districts_handler),
+        )
+        .route(handlers::STADT_DATES_PATH, get(handlers::rosenheim_handler))
+        .route(handlers::STADT_ZONES_PATH, get(handlers::zones_handler))
         // Last `.layer()` = outermost = runs first. ip_middleware has to run
         // before trace_layer so the span already has client_ip.
         .layer(trace_layer)

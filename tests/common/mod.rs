@@ -11,7 +11,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 use blaue_tonne_rust::index::DistrictIndex;
-use blaue_tonne_rust::pdf_parser::{DistrictKey, index_districts};
+use blaue_tonne_rust::pdf_parser::{DistrictKey, index_districts, index_zones};
 use blaue_tonne_rust::{AppState, build_router};
 
 /// The key for a district name a test spells out; panics on a name with no key.
@@ -62,11 +62,21 @@ pub fn temp_dir(name: &str) -> PathBuf {
     path
 }
 
+fn fixture_bytes(file: &str) -> Bytes {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(file);
+    Bytes::from(std::fs::read(&path).expect("fixture PDF not found"))
+}
+
 /// The committed plan of `year`, `tests/fixtures/lk_rosenheim_{year}.pdf`.
 pub fn plan_fixture_bytes(year: u16) -> Bytes {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("tests/fixtures/lk_rosenheim_{year}.pdf"));
-    Bytes::from(std::fs::read(&path).expect("fixture PDF not found"))
+    fixture_bytes(&format!("lk_rosenheim_{year}.pdf"))
+}
+
+/// The committed Stadt plan of `year`, `tests/fixtures/stadt_rosenheim_{year}.pdf`.
+pub fn stadt_fixture_bytes(year: u16) -> Bytes {
+    fixture_bytes(&format!("stadt_rosenheim_{year}.pdf"))
 }
 
 pub fn fixture_pdf_bytes() -> Bytes {
@@ -112,8 +122,14 @@ pub fn fixture_index() -> DistrictIndex {
     DistrictIndex::from_pairs(parsed.into_values().map(|d| (d.name, d.dates)))
 }
 
+/// The zone index the startup path would produce for the 2026 Stadt plan.
+pub fn stadt_fixture_index() -> DistrictIndex {
+    let parsed = index_zones(&stadt_fixture_bytes(2026)).expect("Stadt fixture must parse");
+    DistrictIndex::from_pairs(parsed.into_values().map(|d| (d.name, d.dates)))
+}
+
 pub fn state_from_fixture() -> AppState {
-    AppState::from_index(fixture_index())
+    AppState::from_indexes(fixture_index(), stadt_fixture_index())
 }
 
 pub async fn body_to_json(response: Response) -> serde_json::Value {

@@ -6,6 +6,7 @@ use std::time::Duration;
 use blaue_tonne_rust::cache::PdfCache;
 use blaue_tonne_rust::errors::PlanError;
 use blaue_tonne_rust::index::build_index;
+use blaue_tonne_rust::pdf_parser::Area;
 
 mod common;
 use common::{EventRecorder, key, mock_fixture, mock_pdf, temp_dir};
@@ -41,10 +42,10 @@ async fn test_a_second_start_reads_the_plan_from_disk_and_makes_no_request() {
     let cache = PdfCache::new(dir.clone(), FRESH);
 
     let (recorder, _guard) = EventRecorder::install();
-    let first = build_index(&plans, &cache)
+    let first = build_index(Area::Landkreis, &plans, &cache)
         .await
         .expect("the first start downloads the plan");
-    let second = build_index(&plans, &cache)
+    let second = build_index(Area::Landkreis, &plans, &cache)
         .await
         .expect("the second start must not need the network");
 
@@ -74,9 +75,13 @@ async fn test_the_cache_file_is_named_after_the_plan_it_holds() {
     let _mock = mock_fixture(&mut server, "/Abfuhrplan_2026.pdf").await;
 
     let cache = PdfCache::new(dir.clone(), FRESH);
-    build_index(&[format!("{}/Abfuhrplan_2026.pdf", server.url())], &cache)
-        .await
-        .expect("must index");
+    build_index(
+        Area::Landkreis,
+        &[format!("{}/Abfuhrplan_2026.pdf", server.url())],
+        &cache,
+    )
+    .await
+    .expect("must index");
 
     let files = files_in(&dir);
     assert!(
@@ -106,8 +111,12 @@ async fn test_an_expired_entry_is_downloaded_again() {
     // is ever fresh, but entries are still written.
     let cache = PdfCache::new(dir.clone(), Duration::ZERO);
 
-    build_index(&plans, &cache).await.expect("first start");
-    let second = build_index(&plans, &cache).await.expect("second start");
+    build_index(Area::Landkreis, &plans, &cache)
+        .await
+        .expect("first start");
+    let second = build_index(Area::Landkreis, &plans, &cache)
+        .await
+        .expect("second start");
 
     mock.assert_async().await;
     assert!(second.lookup(&key("Kolbermoor")).is_some());
@@ -126,7 +135,9 @@ async fn test_an_unreachable_source_falls_back_to_the_expired_copy() {
     let good = mock_fixture(&mut server, "/schedule.pdf").await;
     let plans = [format!("{}/schedule.pdf", server.url())];
     let cache = PdfCache::new(dir.clone(), Duration::ZERO);
-    build_index(&plans, &cache).await.expect("first start");
+    build_index(Area::Landkreis, &plans, &cache)
+        .await
+        .expect("first start");
     good.remove_async().await;
 
     // Second start: the source is broken and the copy has expired.
@@ -137,7 +148,7 @@ async fn test_an_unreachable_source_falls_back_to_the_expired_copy() {
         .await;
 
     let (recorder, _guard) = EventRecorder::install();
-    let index = build_index(&plans, &cache)
+    let index = build_index(Area::Landkreis, &plans, &cache)
         .await
         .expect("an outage with a cached copy must not keep the service down");
 
@@ -162,7 +173,12 @@ async fn test_an_unreachable_source_without_a_cached_copy_is_still_fatal() {
         .await;
 
     let cache = PdfCache::new(dir.clone(), FRESH);
-    let result = build_index(&[format!("{}/schedule.pdf", server.url())], &cache).await;
+    let result = build_index(
+        Area::Landkreis,
+        &[format!("{}/schedule.pdf", server.url())],
+        &cache,
+    )
+    .await;
 
     assert!(
         matches!(result, Err(PlanError::Failed(_))),
@@ -187,7 +203,9 @@ async fn test_a_retired_plan_is_skipped_even_though_it_is_cached() {
         format!("{}/this-year.pdf", server.url()),
     ];
     let cache = PdfCache::new(dir.clone(), Duration::ZERO);
-    build_index(&plans, &cache).await.expect("first start");
+    build_index(Area::Landkreis, &plans, &cache)
+        .await
+        .expect("first start");
     last_year.remove_async().await;
 
     // Last year's plan is withdrawn: the cached copy must not resurrect it.
@@ -198,7 +216,7 @@ async fn test_a_retired_plan_is_skipped_even_though_it_is_cached() {
         .await;
 
     let (recorder, _guard) = EventRecorder::install();
-    build_index(&plans, &cache)
+    build_index(Area::Landkreis, &plans, &cache)
         .await
         .expect("the remaining plan still indexes");
 
@@ -225,14 +243,16 @@ async fn test_a_corrupt_cache_file_is_replaced_rather_than_fatal() {
 
     let plans = [format!("{}/schedule.pdf", server.url())];
     let cache = PdfCache::new(dir.clone(), FRESH);
-    build_index(&plans, &cache).await.expect("first start");
+    build_index(Area::Landkreis, &plans, &cache)
+        .await
+        .expect("first start");
 
     // Overwrite the entry with something that is not a PDF.
     let entry = dir.join(&files_in(&dir)[0]);
     std::fs::write(&entry, b"not a pdf at all").expect("overwrite cache entry");
 
     let (recorder, _guard) = EventRecorder::install();
-    let index = build_index(&plans, &cache)
+    let index = build_index(Area::Landkreis, &plans, &cache)
         .await
         .expect("a bad cache entry must be recoverable");
 
@@ -257,7 +277,7 @@ async fn test_bytes_that_will_not_parse_are_never_cached() {
     let plans = [format!("{}/schedule.pdf", server.url())];
     let cache = PdfCache::new(dir.clone(), FRESH);
 
-    let result = build_index(&plans, &cache).await;
+    let result = build_index(Area::Landkreis, &plans, &cache).await;
     assert!(
         matches!(result, Err(PlanError::Failed(_))),
         "a plan that will not parse is still fatal: {result:?}"
@@ -283,13 +303,13 @@ async fn test_a_disabled_cache_neither_reads_nor_writes() {
     // nothing" can be told apart.
     let mock = mock_fixture(&mut server, "/schedule.pdf").await.expect(2);
     let plans = [format!("{}/schedule.pdf", server.url())];
-    build_index(&plans, &PdfCache::new(dir.clone(), FRESH))
+    build_index(Area::Landkreis, &plans, &PdfCache::new(dir.clone(), FRESH))
         .await
         .expect("seed the cache");
     let seeded = files_in(&dir);
     assert_eq!(seeded.len(), 1);
 
-    build_index(&plans, &PdfCache::disabled())
+    build_index(Area::Landkreis, &plans, &PdfCache::disabled())
         .await
         .expect("must index");
 
