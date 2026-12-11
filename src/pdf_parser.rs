@@ -9,11 +9,23 @@ use crate::errors::PlanError;
 const DATE_LENGTH: usize = 8;
 const Y_TOLERANCE: f32 = 5.0;
 
+/// One reconstructed table row: its cells left to right, and the dates they carry.
+struct Row {
+    cells: Vec<String>,
+    dates: Vec<NaiveDate>,
+}
+
+impl Row {
+    fn has_dates(&self) -> bool {
+        !self.dates.is_empty()
+    }
+}
+
 /// Reconstruct the table rows of one page: spans grouped by proximity in Y
 /// (within [`Y_TOLERANCE`]), sorted top-to-bottom then left-to-right.
 ///
 /// PDF Y coordinates increase upward, hence the descending Y sort.
-fn page_rows(doc: &PdfDocument, page_idx: usize) -> Result<Vec<Vec<String>>, PlanError> {
+fn page_rows(doc: &PdfDocument, page_idx: usize) -> Result<Vec<Row>, PlanError> {
     let mut spans: Vec<TextSpan> = doc
         .extract_spans(page_idx)
         .map_err(|e| PlanError::failed(e.to_string()))?;
@@ -25,17 +37,23 @@ fn page_rows(doc: &PdfDocument, page_idx: usize) -> Result<Vec<Vec<String>>, Pla
             .then(a.bbox.x.total_cmp(&b.bbox.x))
     });
 
-    let mut rows: Vec<(f32, Vec<String>)> = Vec::new();
+    let mut lines: Vec<(f32, Vec<String>)> = Vec::new();
     for span in spans {
-        if let Some(last) = rows.last_mut()
-            && (span.bbox.y - last.0).abs() <= Y_TOLERANCE
+        if let Some((line_y, cells)) = lines.last_mut()
+            && (span.bbox.y - *line_y).abs() <= Y_TOLERANCE
         {
-            last.1.push(span.text);
+            cells.push(span.text);
             continue;
         }
-        rows.push((span.bbox.y, vec![span.text]));
+        lines.push((span.bbox.y, vec![span.text]));
     }
-    Ok(rows.into_iter().map(|(_, texts)| texts).collect())
+    Ok(lines
+        .into_iter()
+        .map(|(_, cells)| Row {
+            dates: parse_dates_from_row(&cells),
+            cells,
+        })
+        .collect())
 }
 
 /// Parse a date from a cell string. The date is always the last 8 characters
@@ -57,80 +75,75 @@ fn parse_dates_from_row(row: &[String]) -> Vec<NaiveDate> {
 #[derive(Debug, Clone)]
 pub struct District {
     /// The name as printed, e.g. "Bad Aibling" — what `/docs` offers and what a
-    /// human types. The index is keyed on [`normalize_district`] of it.
+    /// human types. The index is keyed on its [`DistrictKey`].
     pub name: String,
     pub dates: Vec<NaiveDate>,
 }
 
-/// Canonical form of a district name: whitespace stripped.
+/// A district name in canonical form: whitespace stripped, never empty.
 ///
-/// District names in the PDF are stored as character fragments (e.g.
-/// "Bad Aibling" arrives as `["B", "ad", "A", "ib", "ling"]`), so all matching
-/// happens on this form. [`index_districts`] keys on it, and every lookup has to
-/// apply it first. Idempotent.
-pub fn normalize_district(district: &str) -> String {
-    district.chars().filter(|c| !c.is_whitespace()).collect()
+/// District names in the PDF arrive as character fragments ("Bad Aibling" as
+/// `["B", "ad", "A", "ib", "ling"]`), so the index is keyed on this form and can
+/// only be looked up with it. Idempotent.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DistrictKey(String);
+
+impl DistrictKey {
+    /// `None` when nothing is left after stripping whitespace.
+    pub fn new(name: &str) -> Option<Self> {
+        let key: String = name.chars().filter(|c| !c.is_whitespace()).collect();
+        (!key.is_empty()).then_some(Self(key))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The district a name row stands for. An entry is a name row sandwiched
+/// between two date rows; dates on one side only mean a neighbour of the
+/// table (the heading above the first district, the address line below the
+/// last one).
+fn sandwiched_district(above: &Row, row: &Row, below: &Row) -> Option<(DistrictKey, District)> {
+    let is_entry = above.has_dates() && !row.has_dates() && below.has_dates();
+    if !is_entry {
+        return None;
+    }
+    // Cells join without a separator: a split name is split mid-word
+    // ("Großkaro" + "linenfeld 1"), never at a space.
+    let name = row.cells.concat().trim().to_string();
+    let key = DistrictKey::new(&name)?;
+    // Row above: first half of the year; row below: second half.
+    let dates = above.dates.iter().chain(&below.dates).copied().collect();
+    Some((key, District { name, dates }))
 }
 
 /// Read every district of a plan PDF in one pass, over every page of it.
 ///
-/// Returns a map from the normalized district name (see [`normalize_district`])
-/// to its collection dates. First occurrence wins, so pages are read in order.
+/// Returns a map from each district's [`DistrictKey`] to the district. First
+/// occurrence wins, so pages are read in order.
 ///
 /// An entry is a row without dates of its own, between two rows that have them.
 /// A page carrying no district table contributes nothing, which is why there is
 /// no page selection to configure: the row shape is the filter.
-pub fn index_districts(pdf_bytes: &[u8]) -> Result<HashMap<String, District>, PlanError> {
+pub fn index_districts(pdf_bytes: &[u8]) -> Result<HashMap<DistrictKey, District>, PlanError> {
     let doc = PdfDocument::from_bytes(pdf_bytes.to_vec())
         .map_err(|e| PlanError::failed(e.to_string()))?;
     let page_count = doc
         .page_count()
         .map_err(|e| PlanError::failed(format!("could not count the pages: {e}")))?;
 
-    let mut index: HashMap<String, District> = HashMap::new();
+    let mut index: HashMap<DistrictKey, District> = HashMap::new();
 
     for page_idx in 0..page_count {
         let rows = page_rows(&doc, page_idx)?;
-
-        for (row_idx, row) in rows.iter().enumerate() {
-            // A row that carries dates itself is a date row, not a name row.
-            if !parse_dates_from_row(row).is_empty() {
+        for window in rows.windows(3) {
+            let [above, row, below] = window else {
                 continue;
+            };
+            if let Some((key, district)) = sandwiched_district(above, row, below) {
+                index.entry(key).or_insert(district);
             }
-
-            // Cells join without a separator: a split name is split mid-word
-            // ("Großkaro" + "linenfeld 1"), never at a space.
-            let name = row.concat().trim().to_string();
-            let key = normalize_district(&name);
-
-            if key.is_empty() {
-                continue;
-            }
-
-            // Row before the name row: first half of the year.
-            let before = row_idx
-                .checked_sub(1)
-                .and_then(|i| rows.get(i))
-                .map(|row| parse_dates_from_row(row))
-                .unwrap_or_default();
-            // Row after the name row: second half of the year.
-            let after = rows
-                .get(row_idx + 1)
-                .map(|row| parse_dates_from_row(row))
-                .unwrap_or_default();
-
-            // An entry is a name row *sandwiched* between two date rows. Dates
-            // on one side only mean the row is a neighbour of the table, not
-            // part of it — the heading above the first district and the address
-            // line below the last one both sit that way.
-            if before.is_empty() || after.is_empty() {
-                continue;
-            }
-
-            index.entry(key).or_insert_with(|| District {
-                name,
-                dates: before.into_iter().chain(after).collect(),
-            });
         }
     }
 

@@ -186,7 +186,7 @@ Plan URLs are validated as the config is read: the scheme must be `http`/`https`
 
 ### Environment variables
 
-This table is the canonical list — `CLAUDE.md` documents only the reasoning behind individual entries and points back here.
+This table is the canonical list — `AGENTS.md` documents only the reasoning behind individual entries and points back here.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

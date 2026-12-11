@@ -53,14 +53,8 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = self.status();
-        // No variant currently produces a 5xx; the branch keeps a future one off
-        // the DEBUG level, where the default filter would hide it.
-        if status.is_server_error() {
-            tracing::error!(status = status.as_u16(), error = %self, "request failed");
-        } else if status.is_client_error() {
-            // DEBUG, not INFO: a 4xx is caller noise, not an operator signal.
-            tracing::debug!(status = status.as_u16(), error = %self, "request rejected");
-        }
+        // DEBUG, not INFO: a 4xx is caller noise, not an operator signal.
+        tracing::debug!(status = status.as_u16(), error = %self, "request rejected");
         let body = ErrorDetail {
             detail: self.client_message().to_string(),
         };

@@ -16,7 +16,6 @@ use crate::{errors, handlers};
         schemas(
             handlers::HealthResponse,
             errors::ErrorDetail,
-            handlers::DistrictQuery,
         )
     ),
     info(
@@ -57,7 +56,7 @@ impl ApiDoc {
         if let Some(parameter) = doc
             .paths
             .paths
-            .get_mut("/lk_rosenheim")
+            .get_mut(handlers::DATES_PATH)
             .and_then(|item| item.get.as_mut())
             .and_then(|operation| operation.parameters.as_mut())
             .and_then(|parameters| {

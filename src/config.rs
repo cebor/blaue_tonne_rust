@@ -14,31 +14,54 @@ struct Config {
     plans: Vec<String>,
 }
 
+/// Why `plans.yaml` could not be loaded.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read the file: {0}")]
+    Read(#[from] std::io::Error),
+    #[error("invalid YAML: {0}")]
+    Yaml(#[from] serde_yaml_ng::Error),
+    #[error("invalid plan URL {url:?}: {source}")]
+    UnparseableUrl {
+        url: String,
+        source: url::ParseError,
+    },
+    #[error("plan URL {url:?} must use http or https, got {scheme:?}")]
+    UnsupportedScheme { url: String, scheme: String },
+    #[error("plan URL {url:?} must point at a .pdf path")]
+    NotAPdf { url: String },
+}
+
 /// Reject a plan URL that `download_pdf` could never fetch: scheme must be
 /// `http`/`https`, and the URL *path* must end in `.pdf`.
 ///
 /// Matching on the path rather than the whole string lets a link carry a query
 /// string or fragment (`…/Abfuhrplan_2027.pdf?v=2`). This is the only place the
 /// rule lives; `download.rs` does not repeat it.
-fn validate_plan_url(url: &str) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid plan URL {url:?}: {e}"))?;
+fn validate_plan_url(url: &str) -> Result<(), ConfigError> {
+    let parsed = url::Url::parse(url).map_err(|source| ConfigError::UnparseableUrl {
+        url: url.to_string(),
+        source,
+    })?;
 
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!(
-            "plan URL {url:?} must use http or https, got {:?}",
-            parsed.scheme()
-        ));
+        return Err(ConfigError::UnsupportedScheme {
+            url: url.to_string(),
+            scheme: parsed.scheme().to_string(),
+        });
     }
 
     if !parsed.path().to_lowercase().ends_with(".pdf") {
-        return Err(format!("plan URL {url:?} must point at a .pdf path"));
+        return Err(ConfigError::NotAPdf {
+            url: url.to_string(),
+        });
     }
 
     Ok(())
 }
 
 /// Read `plans.yaml` into the list of plan PDF URLs, every one of them validated.
-pub fn load_plans(path: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+pub fn load_plans(path: &Path) -> Result<Vec<String>, ConfigError> {
     let content = fs::read_to_string(path)?;
     let config: Config = serde_yaml_ng::from_str(&content)?;
     for url in &config.plans {
@@ -78,7 +101,7 @@ pub fn parse_forwarded_allow_ips(raw: &str) -> Vec<IpNet> {
             s.parse::<IpNet>()
                 .or_else(|_| s.parse::<std::net::IpAddr>().map(IpNet::from))
                 .map_err(|e| {
-                    tracing::warn!("Ignoring invalid FORWARDED_ALLOW_IPS entry {s:?}: {e}")
+                    tracing::warn!(entry = s, error = %e, "ignoring an invalid FORWARDED_ALLOW_IPS entry")
                 })
                 .ok()
         })
@@ -105,11 +128,26 @@ pub fn healthcheck_url(bind_addr: &str) -> String {
     format!("http://{host}/health")
 }
 
+const SECS_PER_MINUTE: u64 = 60;
+const SECS_PER_HOUR: u64 = 60 * SECS_PER_MINUTE;
+const SECS_PER_DAY: u64 = 24 * SECS_PER_HOUR;
+
 /// How long a cached plan PDF counts as fresh when `PDF_CACHE_TTL` is unset.
-pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(30 * SECS_PER_DAY);
 
 /// Directory name appended to whichever cache root is in effect.
 const CACHE_SUBDIR: &str = "blaue_tonne_rust";
+
+/// Seconds per unit of a `PDF_CACHE_TTL` suffix; `None` for anything else.
+fn unit_secs(suffix: char) -> Option<u64> {
+    match suffix {
+        's' => Some(1),
+        'm' => Some(SECS_PER_MINUTE),
+        'h' => Some(SECS_PER_HOUR),
+        'd' => Some(SECS_PER_DAY),
+        _ => None,
+    }
+}
 
 /// Parse `PDF_CACHE_TTL` — `30d`, `12h`, `90m`, `45s`, or a bare number of
 /// seconds. Bad input warns and falls back to [`DEFAULT_CACHE_TTL`].
@@ -122,24 +160,22 @@ pub fn parse_cache_ttl(raw: &str) -> Duration {
         return DEFAULT_CACHE_TTL;
     }
 
-    let (digits, multiplier) = match raw.as_bytes().last() {
-        Some(b's') => (&raw[..raw.len() - 1], 1),
-        Some(b'm') => (&raw[..raw.len() - 1], 60),
-        Some(b'h') => (&raw[..raw.len() - 1], 60 * 60),
-        Some(b'd') => (&raw[..raw.len() - 1], 24 * 60 * 60),
-        _ => (raw, 1),
+    let (digits, multiplier) = match raw.chars().last().and_then(unit_secs) {
+        // Every suffix is ASCII: dropping one byte drops the whole char.
+        Some(multiplier) => (&raw[..raw.len() - 1], multiplier),
+        None => (raw, 1),
     };
 
     match digits.parse::<u64>() {
         Ok(n) => match n.checked_mul(multiplier) {
             Some(secs) => Duration::from_secs(secs),
             None => {
-                tracing::warn!("PDF_CACHE_TTL {raw:?} overflows, using the default");
+                tracing::warn!(value = raw, "PDF_CACHE_TTL overflows, using the default");
                 DEFAULT_CACHE_TTL
             }
         },
         Err(e) => {
-            tracing::warn!("Ignoring invalid PDF_CACHE_TTL {raw:?}: {e}");
+            tracing::warn!(value = raw, error = %e, "ignoring an invalid PDF_CACHE_TTL, using the default");
             DEFAULT_CACHE_TTL
         }
     }
@@ -178,11 +214,43 @@ pub fn cache_dir_from(
     Some(root.join(CACHE_SUBDIR))
 }
 
-/// [`cache_dir_from`] applied to the real environment.
-pub(crate) fn cache_dir_from_env() -> Option<PathBuf> {
-    cache_dir_from(
-        std::env::var("PDF_CACHE_DIR").ok().as_deref(),
-        std::env::var("XDG_CACHE_HOME").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
-    )
+const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8080";
+const DEFAULT_PLANS_PATH: &str = "plans.yaml";
+
+/// Everything the service reads from its environment, read once at startup.
+pub struct Settings {
+    pub bind_addr: String,
+    pub plans_path: PathBuf,
+    /// Peers whose `X-Forwarded-For` is trusted; see [`parse_forwarded_allow_ips`].
+    pub forwarded_allow_ips: Vec<IpNet>,
+    /// `None`: the cache is switched off; see [`cache_dir_from`].
+    pub cache_dir: Option<PathBuf>,
+    pub cache_ttl: Duration,
+}
+
+impl Settings {
+    pub fn from_env() -> Self {
+        let var = |name: &str| std::env::var(name).ok();
+        Self {
+            bind_addr: bind_addr_from_env(),
+            plans_path: PathBuf::from(
+                var("PLANS_PATH").unwrap_or_else(|| DEFAULT_PLANS_PATH.to_string()),
+            ),
+            forwarded_allow_ips: parse_forwarded_allow_ips(
+                &var("FORWARDED_ALLOW_IPS").unwrap_or_default(),
+            ),
+            cache_dir: cache_dir_from(
+                var("PDF_CACHE_DIR").as_deref(),
+                var("XDG_CACHE_HOME").as_deref(),
+                var("HOME").as_deref(),
+            ),
+            cache_ttl: parse_cache_ttl(&var("PDF_CACHE_TTL").unwrap_or_default()),
+        }
+    }
+}
+
+/// `BIND_ADDR`, or the default. Separate from [`Settings`] because the
+/// `healthcheck` subcommand needs only this and runs before tracing exists.
+pub fn bind_addr_from_env() -> String {
+    std::env::var("BIND_ADDR").unwrap_or_else(|_| DEFAULT_BIND_ADDR.to_string())
 }

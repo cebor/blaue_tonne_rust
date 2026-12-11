@@ -3,16 +3,16 @@
 
 use axum::http::StatusCode;
 
-use blaue_tonne_rust::AppState;
 use blaue_tonne_rust::cache::PdfCache;
 use blaue_tonne_rust::errors::PlanError;
 use blaue_tonne_rust::index::build_index;
 use blaue_tonne_rust::pdf_parser::index_districts;
+use blaue_tonne_rust::{AppState, MAX_PDF_BYTES};
 
 mod common;
 use common::{
-    EventRecorder, blank_pdf_bytes, body_to_json, fixture_pdf_bytes, get, mock_fixture,
-    plan_fixture_bytes,
+    EventRecorder, blank_pdf_bytes, body_to_json, fixture_pdf_bytes, get, key, mock_fixture,
+    mock_pdf, plan_fixture_bytes,
 };
 
 // --- Happy path ---
@@ -29,16 +29,22 @@ async fn test_index_is_built_from_the_fetched_plan() {
     .await
     .expect("the fixture plan must index");
 
-    assert!(index.lookup("Kolbermoor").is_some_and(|d| !d.is_empty()));
-    assert!(index.lookup("BadAibling").is_some_and(|d| !d.is_empty()));
-    assert!(index.lookup("NonExistentDistrict").is_none());
-
-    // All 50 fixture districts (`DISTRICTS` in test_pdf_parser.rs).
-    assert!(!index.is_empty());
     assert!(
-        index.len() >= 50,
-        "expected at least the 50 known districts, got {}",
-        index.len()
+        index
+            .lookup(&key("Kolbermoor"))
+            .is_some_and(|d| !d.is_empty())
+    );
+    assert!(
+        index
+            .lookup(&key("BadAibling"))
+            .is_some_and(|d| !d.is_empty())
+    );
+    assert!(index.lookup(&key("NonExistentDistrict")).is_none());
+
+    assert_eq!(
+        index.len(),
+        50,
+        "the 50 fixture districts (DISTRICTS in test_pdf_parser.rs)"
     );
 }
 
@@ -47,14 +53,7 @@ async fn test_index_is_built_from_the_fetched_plan() {
 #[tokio::test]
 async fn test_the_source_is_read_once_and_never_again() {
     let mut server = mockito::Server::new_async().await;
-    let mock = server
-        .mock("GET", "/schedule.pdf")
-        .with_status(200)
-        .with_header("content-type", "application/pdf")
-        .with_body(fixture_pdf_bytes())
-        .expect(1)
-        .create_async()
-        .await;
+    let mock = mock_fixture(&mut server, "/schedule.pdf").await.expect(1);
 
     let state = AppState::build(
         &[format!("{}/schedule.pdf", server.url())],
@@ -146,13 +145,7 @@ async fn test_corrupt_pdf_refuses_to_start() {
     // Downloads fine, but the bytes are not a PDF. No variant separates "could
     // not fetch" from "could not read", so the assertion is on the message.
     let mut server = mockito::Server::new_async().await;
-    let _mock = server
-        .mock("GET", "/corrupt.pdf")
-        .with_status(200)
-        .with_header("content-type", "application/pdf")
-        .with_body("not actually a pdf")
-        .create_async()
-        .await;
+    let _mock = mock_pdf(&mut server, "/corrupt.pdf", "not actually a pdf").await;
 
     let result = build_index(
         &[format!("{}/corrupt.pdf", server.url())],
@@ -160,8 +153,8 @@ async fn test_corrupt_pdf_refuses_to_start() {
     )
     .await;
     assert!(
-        matches!(result, Err(PlanError::Failed(ref d)) if d.contains("cross-reference")),
-        "expected the parse to fail, not the fetch, got: {result:?}"
+        matches!(&result, Err(PlanError::Failed(d)) if d.contains("cross-reference") && d.contains("/corrupt.pdf")),
+        "expected the parse to fail, naming the plan, got: {result:?}"
     );
 }
 
@@ -172,19 +165,10 @@ async fn test_corrupt_pdf_refuses_to_start() {
 // never sees an oversized accumulation. Both produce `PlanError::Failed`, so the
 // assertions are on the message.
 
-/// Mirrors `MAX_PDF_BYTES` in `src/download.rs`, which is internal to the crate.
-const MAX_PDF_BYTES: usize = 16 * 1024 * 1024;
-
 #[tokio::test]
 async fn test_oversized_pdf_content_length_refuses_to_start() {
     let mut server = mockito::Server::new_async().await;
-    let _mock = server
-        .mock("GET", "/huge.pdf")
-        .with_status(200)
-        .with_header("content-type", "application/pdf")
-        .with_body(vec![b'x'; MAX_PDF_BYTES + 1])
-        .create_async()
-        .await;
+    let _mock = mock_pdf(&mut server, "/huge.pdf", vec![b'x'; MAX_PDF_BYTES + 1]).await;
 
     let result = build_index(
         &[format!("{}/huge.pdf", server.url())],
@@ -250,7 +234,7 @@ async fn test_retired_plan_is_skipped_with_a_warning() {
     .await
     .expect("a retired plan must not keep the service from starting");
 
-    assert!(index.lookup("Kolbermoor").is_some());
+    assert!(index.lookup(&key("Kolbermoor")).is_some());
 
     let warnings = recorder.at(tracing::Level::WARN);
     assert!(
@@ -296,13 +280,7 @@ async fn test_no_plans_refuses_to_start() {
 #[tokio::test]
 async fn test_a_plan_without_districts_refuses_to_start() {
     let mut server = mockito::Server::new_async().await;
-    let _mock = server
-        .mock("GET", "/blank.pdf")
-        .with_status(200)
-        .with_header("content-type", "application/pdf")
-        .with_body(blank_pdf_bytes())
-        .create_async()
-        .await;
+    let _mock = mock_pdf(&mut server, "/blank.pdf", blank_pdf_bytes()).await;
 
     let result = build_index(
         &[format!("{}/blank.pdf", server.url())],
@@ -321,20 +299,13 @@ async fn test_a_plan_without_districts_refuses_to_start() {
 async fn test_dates_from_several_plans_are_concatenated() {
     let from_one_plan = index_districts(&fixture_pdf_bytes())
         .expect("fixture must parse")
-        .remove("Vogtareuth")
+        .remove(&key("Vogtareuth"))
         .expect("the fixture must carry Vogtareuth")
         .dates
         .len();
 
     let mut server = mockito::Server::new_async().await;
-    let _mock = server
-        .mock("GET", "/schedule.pdf")
-        .with_status(200)
-        .with_header("content-type", "application/pdf")
-        .with_body(fixture_pdf_bytes())
-        .expect(2)
-        .create_async()
-        .await;
+    let _mock = mock_fixture(&mut server, "/schedule.pdf").await.expect(2);
 
     // The same PDF configured twice: both plans are read, and the second one's
     // dates are appended rather than merged away.
@@ -344,7 +315,7 @@ async fn test_dates_from_several_plans_are_concatenated() {
         .expect("both plans must index");
 
     assert_eq!(
-        index.lookup("Vogtareuth").map(<[_]>::len),
+        index.lookup(&key("Vogtareuth")).map(<[_]>::len),
         Some(from_one_plan * 2)
     );
 }
@@ -354,7 +325,7 @@ async fn test_last_and_next_years_plans_are_served_in_plan_order() {
     let dates_of = |year| {
         index_districts(&plan_fixture_bytes(year))
             .expect("fixture must parse")
-            .remove("Albaching")
+            .remove(&key("Albaching"))
             .expect("every fixture carries Albaching")
             .dates
     };
@@ -364,13 +335,12 @@ async fn test_last_and_next_years_plans_are_served_in_plan_order() {
     let mut mocks = Vec::new();
     for year in [2026, 2027] {
         mocks.push(
-            server
-                .mock("GET", format!("/{year}.pdf").as_str())
-                .with_status(200)
-                .with_header("content-type", "application/pdf")
-                .with_body(plan_fixture_bytes(year))
-                .create_async()
-                .await,
+            mock_pdf(
+                &mut server,
+                &format!("/{year}.pdf"),
+                plan_fixture_bytes(year),
+            )
+            .await,
         );
     }
 
@@ -385,7 +355,7 @@ async fn test_last_and_next_years_plans_are_served_in_plan_order() {
     .expect("both plans must index");
 
     let served = index
-        .lookup("Albaching")
+        .lookup(&key("Albaching"))
         .expect("Albaching must be indexed");
     assert_eq!(served, expected.as_slice());
     // Plans configured in chronological order keep the answer sorted across the

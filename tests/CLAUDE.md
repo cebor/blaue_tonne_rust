@@ -5,8 +5,7 @@
 Deliberate gaps:
 
 - **`download_pdf`'s timeout path.** The timeout is a fixed `DOWNLOAD_TIMEOUT` (30 s, in `index.rs`), so provoking it means a test that sleeps. It produces a `PlanError::Failed` from `transport_error` — the same arm every other transport fault takes, covered by `test_unreachable_host_refuses_to_start` via a `.invalid` host.
-- **`cache.rs`'s `put` write/rename error arms.** Reaching them needs a directory that turns unwritable *between* `from_env` and the write, and they do the same thing (WARN, carry on) as the covered `from_env` path.
-- **`errors.rs`'s `is_server_error()` branch** in `into_response`, which no current variant can reach. The root `CLAUDE.md` says why it stays.
+- **`cache.rs`'s `put` write/rename error arms.** Reaching them needs a directory that turns unwritable *between* `PdfCache::open` and the write, and they do the same thing (WARN, carry on) as the covered `open` path.
 - **`index_districts`'s `page_count()` error arm.** Reaching it needs bytes that `PdfDocument::from_bytes` accepts but whose page tree neither `/Count` nor `pdf_oxide`'s fallback scan can read. It produces the same `PlanError::Failed` as every other unreadable-PDF fault, covered by `test_invalid_bytes_rejected`.
 
 ## Which binary owns what
@@ -14,12 +13,12 @@ Deliberate gaps:
 | Binary | Drives | Owns |
 |---|---|---|
 | `test_index.rs` | `build_index` / `AppState::build` with `PdfCache::disabled()` | Every download and parse fault: mockito, the size caps, retired plans |
-| `test_cache.rs` | the same function with an enabled cache | The four `build_index` decisions tabulated in the root `CLAUDE.md` |
+| `test_cache.rs` | the same function with an enabled cache | The four `build_index` decisions tabulated in the root `AGENTS.md` |
 | `test_api.rs` | the router over a seeded or fixture-built index | What a client can observe: hit, miss, bad parameter, and the served `/docs/openapi.json` |
 
-Helpers more than one binary needs — the fixture bytes, `mock_fixture`, `temp_dir`, `state_from_fixture`, `body_to_json`, `get`, `EventRecorder` — live in `tests/common/mod.rs`, which carries a blanket `#![allow(dead_code)]` because each binary uses a different subset.
+Helpers more than one binary needs — the fixture bytes, `key`, `mock_pdf`, `mock_fixture`, `temp_dir`, `unique_temp_path`, `state_from_fixture`, `body_to_json`, `get`, `EventRecorder`, `init_global_tracing` — live in `tests/common/mod.rs`, which carries a blanket `#![allow(dead_code)]` because each binary uses a different subset.
 
-`test_cache.rs` gives each test its own `temp_dir(…)` (pid + nanos, like `write_temp` in `test_config.rs` — there is no `tempfile` dependency) and cleans it up at the end rather than in a `Drop` guard, so a failing assertion leaves the directory behind.
+`test_cache.rs` gives each test its own `temp_dir(…)` (pid + nanos, the same scheme `write_temp` in `test_config.rs` gets from `unique_temp_path` — there is no `tempfile` dependency) and cleans it up at the end rather than in a `Drop` guard, so a failing assertion leaves the directory behind.
 
 ## Conventions
 
@@ -34,4 +33,4 @@ Helpers more than one binary needs — the fixture bytes, `mock_fixture`, `temp_
 Tests that assert on log output (`EventRecorder` in `tests/common`, `TraceRecorder` in `test_middleware.rs`) install the subscriber with `tracing::subscriber::set_default`, which is **thread-local**. Two things this depends on:
 
 - `#[tokio::test]`'s current-thread runtime keeps the work on the calling thread. A `multi_thread` flavour — or an assertion on something logged inside the `spawn_blocking` parse — records nothing.
-- A permissive **global** subscriber must be installed first (`init_global_tracing` / `init_tracing`). `tracing` caches each callsite's `Interest` globally; without a global subscriber it is computed against `NoSubscriber` and cached as "never", and the thread-local recorder is then skipped before the dispatcher is consulted. Since tests run in parallel, omitting this makes the assertions pass or fail depending on which test reached the callsite first.
+- A permissive **global** subscriber must be installed first (`common::init_global_tracing`). `tracing` caches each callsite's `Interest` globally; without a global subscriber it is computed against `NoSubscriber` and cached as "never", and the thread-local recorder is then skipped before the dispatcher is consulted. Since tests run in parallel, omitting this makes the assertions pass or fail depending on which test reached the callsite first.

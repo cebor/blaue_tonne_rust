@@ -1,13 +1,10 @@
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use http_body_util::BodyExt;
+use axum::response::IntoResponse;
 
 use blaue_tonne_rust::errors::AppError;
 
-async fn body_to_json(response: Response) -> serde_json::Value {
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap()
-}
+mod common;
+use common::body_to_json;
 
 #[tokio::test]
 async fn test_district_not_found_response() {

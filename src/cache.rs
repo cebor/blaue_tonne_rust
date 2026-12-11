@@ -14,8 +14,6 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
-use crate::config::{cache_dir_from_env, parse_cache_ttl};
-
 /// A copy read back from the cache.
 pub struct CachedPdf {
     pub bytes: Bytes,
@@ -36,15 +34,10 @@ pub struct PdfCache {
 }
 
 impl PdfCache {
-    /// Read `PDF_CACHE_DIR` and `PDF_CACHE_TTL` and prepare the directory.
-    ///
-    /// *Unset* `PDF_CACHE_DIR` means the default location; *set but empty* means
-    /// the cache is off. A directory that cannot be created warns and disables
-    /// the cache.
-    pub fn from_env() -> Self {
-        let ttl = parse_cache_ttl(&std::env::var("PDF_CACHE_TTL").unwrap_or_default());
-
-        let Some(dir) = cache_dir_from_env() else {
+    /// A cache in `dir`, created if missing. `None`, or a directory that cannot be
+    /// created (WARN), gives a disabled cache.
+    pub fn open(dir: Option<PathBuf>, ttl: Duration) -> Self {
+        let Some(dir) = dir else {
             tracing::info!("PDF cache disabled (PDF_CACHE_DIR is empty)");
             return Self::disabled();
         };
@@ -138,33 +131,46 @@ impl PdfCache {
     }
 }
 
+/// Leading digest bytes kept in a cache file name: 16 hex digits.
+const HASH_PREFIX_BYTES: usize = 8;
+/// Longest readable tail kept from the URL's file name.
+const MAX_TAIL_CHARS: usize = 64;
+
 /// Filename for a plan URL: `{sha256(url)[..16 hex]}-{URL's own file name}`.
 ///
 /// The hash makes the name unique and filesystem-safe for any URL; the readable
 /// tail says which plan a file holds. SHA-256 rather than `DefaultHasher`, whose
 /// output is not stable across Rust releases.
 fn cache_file_name(url: &str) -> String {
-    let digest = Sha256::digest(url.as_bytes());
-    let mut name = String::with_capacity(96);
-    for byte in &digest[..8] {
-        let _ = write!(name, "{byte:02x}");
+    let hash = hash_prefix(url);
+    let tail = readable_tail(url);
+    if tail.is_empty() {
+        hash
+    } else {
+        format!("{hash}-{tail}")
     }
+}
 
+/// Hex of the first [`HASH_PREFIX_BYTES`] of `sha256(url)`.
+fn hash_prefix(url: &str) -> String {
+    let digest = Sha256::digest(url.as_bytes());
+    let mut hex = String::with_capacity(2 * HASH_PREFIX_BYTES);
+    for byte in &digest[..HASH_PREFIX_BYTES] {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// The URL's file name without query/fragment, reduced to `[A-Za-z0-9._-]`, at
+/// most [`MAX_TAIL_CHARS`].
+fn readable_tail(url: &str) -> String {
     let path = url.split_once(['?', '#']).map_or(url, |(before, _)| before);
-    let tail: String = path
-        .rsplit_once('/')
+    path.rsplit_once('/')
         .map_or(path, |(_, file_name)| file_name)
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        .take(64)
-        .collect();
-
-    if !tail.is_empty() {
-        name.push('-');
-        name.push_str(&tail);
-    }
-
-    name
+        .take(MAX_TAIL_CHARS)
+        .collect()
 }
 
 #[cfg(test)]

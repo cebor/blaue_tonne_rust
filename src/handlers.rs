@@ -7,7 +7,7 @@ use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{AppError, ErrorDetail};
-use crate::pdf_parser::normalize_district;
+use crate::pdf_parser::DistrictKey;
 use crate::state::AppState;
 
 /// Successful response from the health endpoint
@@ -16,7 +16,11 @@ pub struct HealthResponse {
     pub status: String,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+/// Route of the collection-dates endpoint.
+pub(crate) const DATES_PATH: &str = "/lk_rosenheim";
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct DistrictQuery {
     /// Name of the district (Gemeinde), e.g. "Bad Aibling"
     pub district: String,
@@ -53,10 +57,8 @@ fn dates_to_iso(dates: &[NaiveDate]) -> Vec<String> {
 
 #[utoipa::path(
     get,
-    path = "/lk_rosenheim",
-    params(
-        ("district" = String, Query, description = "Name of the district (Gemeinde), e.g. \"Bad Aibling\"")
-    ),
+    path = DATES_PATH,
+    params(DistrictQuery),
     // Served to clients at /docs: outcome only, never the data source behind it.
     responses(
         (status = 200, description = "Collection dates in RFC 3339 UTC format", body = Vec<String>),
@@ -74,22 +76,11 @@ pub async fn lk_rosenheim_handler(
 ) -> Result<Json<Vec<String>>, AppError> {
     let Query(params) = params.map_err(|e| AppError::BadRequest(e.body_text()))?;
 
-    // The index is keyed on the normalized name, so "Bad Aibling", "BadAibling"
-    // and " Bad Aibling" all resolve to the one entry they name.
-    let district = normalize_district(&params.district);
-
-    // Empty and whitespace-only both normalize to "", which is not a district.
-    // Without this they would fall through to a plain index miss and answer 404.
-    if district.is_empty() {
-        return Err(AppError::BadRequest(
-            "district must not be empty or whitespace-only".to_string(),
-        ));
-    }
-
-    let dates = state
-        .index
-        .lookup(&district)
-        .ok_or(AppError::DistrictNotFound)?;
+    // Empty and whitespace-only names have no key; without this they would answer 404.
+    let key = DistrictKey::new(&params.district).ok_or_else(|| {
+        AppError::BadRequest("district must not be empty or whitespace-only".to_string())
+    })?;
+    let dates = state.index.lookup(&key).ok_or(AppError::DistrictNotFound)?;
 
     Ok(Json(dates_to_iso(dates)))
 }

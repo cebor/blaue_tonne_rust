@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use axum::{
     Extension, Router,
@@ -20,6 +20,8 @@ use blaue_tonne_rust::config::parse_forwarded_allow_ips;
 use blaue_tonne_rust::index::DistrictIndex;
 use blaue_tonne_rust::middleware::{make_request_span, resolve_client_ip};
 use blaue_tonne_rust::{AppState, build_router};
+
+mod common;
 
 // --- resolve_client_ip, via a mini-router that echoes the resolved IP ---
 
@@ -147,26 +149,9 @@ async fn test_resolve_ip_star_trusts_any_peer() {
 
 // --- make_request_span ---
 
-static INIT: Once = Once::new();
-
-/// Installs a permissive global subscriber, once per test binary.
-///
-/// Required for `record_trace`: `tracing` caches each callsite's `Interest`
-/// globally. Without a global subscriber it is computed against `NoSubscriber`
-/// and cached as "never", and the thread-local recorder is then skipped before
-/// the dispatcher is consulted.
-fn init_tracing() {
-    INIT.call_once(|| {
-        tracing_subscriber::fmt()
-            .with_max_level(Level::TRACE)
-            .with_test_writer()
-            .init();
-    });
-}
-
 #[test]
 fn test_make_request_span_is_info() {
-    init_tracing();
+    common::init_global_tracing();
     let req = Request::builder()
         .uri("/lk_rosenheim")
         .body(Body::empty())
@@ -250,7 +235,7 @@ async fn record_trace(uri: &str) -> TraceRecorder {
 
     // Tests run in parallel, so no other test can be relied on to have called
     // this first.
-    init_tracing();
+    common::init_global_tracing();
 
     let recorder = TraceRecorder::default();
     let subscriber = tracing_subscriber::registry().with(recorder.clone());

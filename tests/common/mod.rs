@@ -2,6 +2,7 @@
 //! subset, hence the blanket `allow(dead_code)`.
 #![allow(dead_code)]
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::{body::Body, http::Request, response::Response};
@@ -10,27 +11,37 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 use blaue_tonne_rust::index::DistrictIndex;
-use blaue_tonne_rust::pdf_parser::index_districts;
+use blaue_tonne_rust::pdf_parser::{DistrictKey, index_districts};
 use blaue_tonne_rust::{AppState, build_router};
 
-/// Registers a mock serving the fixture PDF at `path`.
-pub async fn mock_fixture(server: &mut mockito::ServerGuard, path: &str) -> mockito::Mock {
+/// The key for a district name a test spells out; panics on a name with no key.
+pub fn key(name: &str) -> DistrictKey {
+    DistrictKey::new(name).expect("test district names are not blank")
+}
+
+/// Registers a mock serving `body` as a PDF at `path`.
+pub async fn mock_pdf(
+    server: &mut mockito::ServerGuard,
+    path: &str,
+    body: impl AsRef<[u8]>,
+) -> mockito::Mock {
     server
         .mock("GET", path)
         .with_status(200)
         .with_header("content-type", "application/pdf")
-        .with_body(fixture_pdf_bytes())
+        .with_body(body)
         .create_async()
         .await
 }
 
-/// A uniquely-named directory under the system temp dir, created empty.
-///
-/// The name carries pid and timestamp because tests run in parallel and share
-/// the temp dir. No `tempfile` dependency; the caller removes it when done.
-pub fn temp_dir(name: &str) -> std::path::PathBuf {
-    let mut path = std::env::temp_dir();
-    path.push(format!(
+/// Registers a mock serving the fixture PDF at `path`.
+pub async fn mock_fixture(server: &mut mockito::ServerGuard, path: &str) -> mockito::Mock {
+    mock_pdf(server, path, fixture_pdf_bytes()).await
+}
+
+/// A uniquely-named path under the system temp dir, not created.
+pub fn unique_temp_path(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
         "blaue_tonne_test_{}_{}_{}",
         name,
         std::process::id(),
@@ -38,7 +49,15 @@ pub fn temp_dir(name: &str) -> std::path::PathBuf {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    ));
+    ))
+}
+
+/// A uniquely-named directory under the system temp dir, created empty.
+///
+/// The name carries pid and timestamp because tests run in parallel and share
+/// the temp dir. No `tempfile` dependency; the caller removes it when done.
+pub fn temp_dir(name: &str) -> PathBuf {
+    let path = unique_temp_path(name);
     std::fs::create_dir_all(&path).expect("create temp dir");
     path
 }
@@ -129,7 +148,7 @@ static INIT: std::sync::Once = std::sync::Once::new();
 /// Required for the thread-local recorder below to see anything: `tracing`
 /// caches each callsite's `Interest` globally, and with no global subscriber it
 /// is computed against `NoSubscriber` and cached as "never".
-fn init_global_tracing() {
+pub fn init_global_tracing() {
     INIT.call_once(|| {
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)

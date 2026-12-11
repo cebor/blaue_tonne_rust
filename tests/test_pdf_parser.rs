@@ -1,10 +1,10 @@
 use chrono::Datelike;
 
 use blaue_tonne_rust::errors::PlanError;
-use blaue_tonne_rust::pdf_parser::{index_districts, normalize_district};
+use blaue_tonne_rust::pdf_parser::{DistrictKey, index_districts};
 
 mod common;
-use common::{blank_pdf_bytes, plan_fixture_bytes};
+use common::{blank_pdf_bytes, key, plan_fixture_bytes};
 
 /// Every committed plan; each runs through the same assertions.
 const FIXTURE_YEARS: [u16; 2] = [2026, 2027];
@@ -25,7 +25,7 @@ macro_rules! district_tests {
                     let index = index_districts(&plan_fixture_bytes(year))
                         .unwrap_or_else(|e| panic!("{} fixture failed to index: {:?}", year, e));
                     let district = index
-                        .get(&normalize_district($district))
+                        .get(&key($district))
                         .unwrap_or_else(|| {
                             panic!("district '{}' is not in the {} index", $district, year)
                         });
@@ -100,7 +100,7 @@ district_tests! {
 fn test_unknown_district_is_absent_from_the_index() {
     for year in FIXTURE_YEARS {
         let index = index_districts(&plan_fixture_bytes(year)).expect("fixture must index");
-        assert!(!index.contains_key("NonexistentDistrict"), "{year}");
+        assert!(!index.contains_key(&key("NonexistentDistrict")), "{year}");
     }
 }
 
@@ -121,14 +121,8 @@ fn test_every_page_of_the_document_is_read() {
     // stopped after the first would be missing the second page's names.
     for year in FIXTURE_YEARS {
         let index = index_districts(&plan_fixture_bytes(year)).expect("fixture must index");
-        assert!(
-            index.contains_key(&normalize_district("Albaching")),
-            "{year}: page 1"
-        );
-        assert!(
-            index.contains_key(&normalize_district("Vogtareuth")),
-            "{year}: page 2"
-        );
+        assert!(index.contains_key(&key("Albaching")), "{year}: page 1");
+        assert!(index.contains_key(&key("Vogtareuth")), "{year}: page 2");
     }
 }
 
@@ -143,12 +137,12 @@ fn test_the_index_holds_the_districts_and_nothing_else() {
     // one, rows next to the table — the "Altpapiertonne" heading above the
     // first district, the address line below the last — index as districts and
     // the startup log reports more of them than the plan has.
-    let mut expected: Vec<String> = DISTRICTS.iter().map(|d| normalize_district(d)).collect();
+    let mut expected: Vec<DistrictKey> = DISTRICTS.iter().map(|d| key(d)).collect();
     expected.sort();
 
     for year in FIXTURE_YEARS {
         let index = index_districts(&plan_fixture_bytes(year)).expect("fixture must index");
-        let mut indexed: Vec<&String> = index.keys().collect();
+        let mut indexed: Vec<&DistrictKey> = index.keys().collect();
         indexed.sort();
         assert_eq!(indexed, expected.iter().collect::<Vec<_>>(), "{year}");
     }
@@ -269,7 +263,7 @@ fn test_the_2027_plan_is_indexed_as_printed() {
 
     for (name, expected) in cases {
         let district = index
-            .get(&normalize_district(name))
+            .get(&key(name))
             .unwrap_or_else(|| panic!("district '{name}' is not in the 2027 index"));
         assert_eq!(district.name, name);
         let dates: Vec<String> = district
@@ -285,43 +279,27 @@ fn test_the_2027_plan_is_indexed_as_printed() {
     assert_eq!(total, 652);
 }
 
-// --- normalize_district, the rule the index is keyed on ---
+// --- DistrictKey, the rule the index is keyed on ---
 
 #[test]
-fn test_normalize_district_is_whitespace_insensitive() {
+fn test_district_key_is_whitespace_insensitive() {
     for spelling in [
         "Bad Aibling",
         "BadAibling",
         "B a d  Aibling",
         "  Bad Aibling ",
     ] {
-        assert_eq!(normalize_district(spelling), "BadAibling");
+        assert_eq!(key(spelling).as_str(), "BadAibling");
     }
 }
 
 #[test]
-fn test_normalize_district_is_idempotent() {
-    // `DistrictIndex::from_pairs` re-normalizes keys `index_districts` already
-    // produced in normalized form.
+fn test_district_key_is_idempotent() {
+    // `DistrictIndex::from_pairs` re-keys printed names, and a key's own text
+    // has to key to itself.
     for district in DISTRICTS {
-        let once = normalize_district(district);
-        assert_eq!(normalize_district(&once), once, "district {district:?}");
-    }
-}
-
-#[test]
-fn test_index_keys_are_already_normalized() {
-    // The handler looks up the normalized name, so a key that changes under
-    // normalization would be unreachable over HTTP.
-    for year in FIXTURE_YEARS {
-        let index = index_districts(&plan_fixture_bytes(year)).expect("fixture must index");
-        for key in index.keys() {
-            assert_eq!(&normalize_district(key), key, "{year}: index key {key:?}");
-        }
-        assert!(
-            index.contains_key(&normalize_district("Bad Aibling")),
-            "{year}"
-        );
+        let once = key(district);
+        assert_eq!(key(once.as_str()), once, "district {district:?}");
     }
 }
 

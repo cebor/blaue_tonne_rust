@@ -4,8 +4,7 @@ use crate::cache::PdfCache;
 use crate::errors::PlanError;
 use crate::index::{DistrictIndex, build_index};
 
-/// The router's state: the district index, and nothing else. After
-/// [`build_index`] returns, serving a request is a map lookup and no more.
+/// The router's state: the district index, and nothing else.
 #[derive(Clone)]
 pub struct AppState {
     pub index: Arc<DistrictIndex>,

@@ -33,7 +33,7 @@ Within the traced sub-router, `ip_middleware` is added last (`.layer()`) so it i
 
 District names in this PDF are rendered as character fragments (e.g. "Bad Aibling" → cells `["B","ad","A","ib","ling"]`). Matching strips whitespace from both the concatenated row text and the district name before comparing. Dates live on the row **before** and the row **after** the district name row.
 
-A parsed district is a `District { name, dates }`: `name` is the row's cells concatenated and trimmed — the name **as printed** ("Bad Aibling", "Großkarolinenfeld 1") — and the map is keyed on `normalize_district` of it. The printed form exists for one reason: `/docs` offers it as a dropdown, and a value picked there has to work when sent back verbatim (it does — `lookup` normalizes). Cells join without a separator because a split name is split mid-word (`["Großkaro", "linenfeld 1"]`), never at a space; a plan that split at a space would degrade the *display* name, not the lookup.
+A parsed district is a `District { name, dates }`: `name` is the row's cells concatenated and trimmed — the name **as printed** ("Bad Aibling", "Großkarolinenfeld 1") — and the map is keyed on its `DistrictKey`. The printed form exists for one reason: `/docs` offers it as a dropdown, and a value picked there has to work when sent back verbatim (it does — the handler builds a `DistrictKey` from it). Cells join without a separator because a split name is split mid-word (`["Großkaro", "linenfeld 1"]`), never at a space; a plan that split at a space would degrade the *display* name, not the lookup.
 
 Row reconstruction in `src/pdf_parser.rs` sorts `pdf_oxide` spans by Y descending (PDF Y increases upward), then X ascending, grouping them into a row while the Y delta stays within `Y_TOLERANCE`. No per-character X-gap splitting is needed — `pdf_oxide` already returns coherent spans.
 
@@ -47,13 +47,13 @@ The cost: a district whose two date rows straddle a page break would be dropped.
 
 ## The index is built at startup
 
-`build_index` (`src/index.rs`) downloads and parses every plan once, before `main` binds the listener. `AppState` holds nothing but the resulting `Arc<DistrictIndex>`; the `reqwest::Client` is local to the build, because after it returns the service does no network I/O. A request is `index.lookup(&normalize_district(name))` and nothing else.
+`build_index` (`src/index.rs`) downloads and parses every plan once, before `main` binds the listener. `AppState` holds nothing but the resulting `Arc<DistrictIndex>`; the `reqwest::Client` is local to the build, because after it returns the service does no network I/O. A request is `index.lookup(&DistrictKey::new(name)?)` and nothing else.
 
 `DistrictIndex::names()` returns the printed names, sorted, and has exactly one caller: `build_router`, which hands them to `ApiDoc::with_districts`. Sorted because a `HashMap`-ordered dropdown would reshuffle on every start; sorted by code point, so umlaut initials land after `Z` — deterministic is what a dropdown needs, and collation is not worth a dependency.
 
-**A plan that can be read from neither the source nor the cache is fatal.** There is no second attempt at request time, so starting anyway would serve a district short of its dates for the lifetime of the process. `main` logs the fault at ERROR and exits 1.
+**A plan that can be read from neither the source nor the cache is fatal.** There is no second attempt at request time, so starting anyway would serve a district short of its dates for the lifetime of the process. `main` logs the fault at ERROR (`exiting error=…`) and exits 1.
 
-Loading `plans.yaml` fails the same way, and so do the bind and the server itself: every startup fault takes the same `match`-log-exit shape rather than an `expect`, so the detail (a path, a URL, a serde message, an address already in use) goes through tracing like every other one.
+Loading `plans.yaml` fails the same way, and so do the bind and the server itself: `main::run` returns every startup fault as a `Fatal` variant, and `main` logs it once and returns `ExitCode::FAILURE` rather than `expect`ing. The variant's message carries the detail (a path, a URL, a serde message, an address already in use), so it goes through tracing like every other one. `plans.yaml` faults are a typed `config::ConfigError`, which the tests match on.
 
 **The one exception is an upstream 404**, which means the plan is gone — expected at the turn of the year, when last year's PDF goes offline while still listed in `plans.yaml`. It is skipped with a WARN naming the URL, once, at startup.
 
@@ -68,7 +68,7 @@ Loading `plans.yaml` fails the same way, and so do the bind and the server itsel
 
 `PdfCache { dir: Option<PathBuf>, ttl: Duration }`. **`dir: None` is a disabled cache and is not a special case anywhere** — `get`/`put` are no-ops, and the three ways to get there (empty `PDF_CACHE_DIR`, a directory that could not be created, `PdfCache::disabled()` in tests) converge on the same code. `build_index` therefore has no "if caching is on" branches.
 
-**Unset `PDF_CACHE_DIR` ≠ empty `PDF_CACHE_DIR`.** Unset picks the default location; empty switches the cache off. `config::cache_dir_from` holds the resolution logic as a pure function of the three env values, so it is testable without mutating process-wide environment — only `PdfCache::from_env`'s two edge cases need `set_var`, and they share one serial `#[test]`.
+**Unset `PDF_CACHE_DIR` ≠ empty `PDF_CACHE_DIR`.** Unset picks the default location; empty switches the cache off. `config::cache_dir_from` holds the resolution logic as a pure function of the three env values, so it is testable without mutating process-wide environment. Every environment variable is read in one place, `config::Settings::from_env`; `PdfCache::open(dir, ttl)` takes the resolved values, so no test needs `set_var`.
 
 **Key:** `{sha256(url)[..16 hex]}-{URL's own file name}`. The hash makes it unique and filesystem-safe for any URL (including one with `/` or `..` in it); the readable tail lets `ls` on the cache directory say which plan is which. Not `DefaultHasher`, whose output is not stable across Rust releases. `put` writes to a sibling temp file (the key with its extension replaced by `tmp-{pid}`) and renames it into place, so a crash cannot leave a half-written PDF. It is called **after** the parse succeeds, so bytes that will not parse are never written.
 
@@ -97,7 +97,7 @@ indexed plan url=… source="cache" age_secs=9 districts=52
 
 Dates for a district that several plans carry are concatenated in plan order — not deduplicated, not sorted. That lets a district keep both the old and the new plan's dates while both are configured.
 
-**An empty or whitespace-only `district` is rejected up front** (400). `normalize_district` strips whitespace, so both normalize to `""`; without the guard they would fall through to a plain index miss and answer 404.
+**An empty or whitespace-only `district` is rejected up front** (400). `DistrictKey::new` strips whitespace and returns `None` when nothing is left; without the guard such a name would fall through to a plain index miss and answer 404.
 
 **Consequence: `plans.yaml` is read exactly once.** A new plan, or a corrected PDF under an unchanged URL, needs a restart.
 
@@ -131,7 +131,7 @@ Keeping startup faults out of `AppError` is what lets `IntoResponse` carry statu
 
 **The response body is the `ErrorDetail` struct** in `errors.rs`, next to the only thing that produces one. It is both what `into_response` serializes and what `/docs` advertises, so the served shape and the documented schema cannot drift apart. Serializing a struct is also why `serde_json` is a dev-dependency and not a runtime one: only the tests deserialize.
 
-`AppError`'s `Display` is the internal detail (axum's rejection text) and is logged, never serialized. `into_response` logs at DEBUG for 4xx so caller noise stays off the default filter, and keeps the ERROR branch for a future 5xx variant. `PlanError`'s `Display` may name plan URLs and library text freely.
+`AppError`'s `Display` is the internal detail (axum's rejection text) and is logged, never serialized. `into_response` logs at DEBUG, so caller noise stays off the default filter; there is no 5xx variant and no ERROR branch for one. `PlanError`'s `Display` may name plan URLs and library text freely; a parse failure carries the plan's URL.
 
 **Nothing a client can observe may reveal that this service fetches and parses PDFs from a third party** — not the message, not the status code, not the `/docs` response descriptions. It holds by construction: no `AppError` variant has a plan URL to leak. `test_no_variant_discloses_the_data_source` covers what may be *added*; `assert_every_variant_is_covered` next to it is an exhaustive `match` that stops compiling when `AppError` grows.
 
@@ -179,6 +179,6 @@ See the `docker-build` skill (`.claude/skills/docker-build/SKILL.md`) for the im
 - **All code comments must be in English** — never write German comments, even when the conversation is in German.
 - **Comments describe what the code does not show.** Technical and short, no narrative, no rationale essays, no history of what changed. The current state of the code is the source of truth. Doc comments (`///`, `//!`) may be longer, but describe contract and behaviour, not justification.
 - **Edition 2024** — requires Rust ≥ 1.85.
-- No `unwrap()` in production paths; errors propagate via `AppError` (request path) or `PlanError` (startup path).
+- No `unwrap()` in production paths; errors propagate via `AppError` (request path), `PlanError` / `ConfigError` (startup path), and end in `main`'s `Fatal`.
 - Date format from PDFs: `%d.%m.%y` (e.g. `06.01.26`). Returned as RFC 3339 UTC strings (`Utc.from_utc_datetime(&dt).to_rfc3339()`).
-- `DistrictIndex` is keyed by the **normalized** district name (`pdf_parser::normalize_district`), and every lookup has to normalize first. `DistrictIndex::from_pairs` normalizes what it is given, so a test cannot seed a key `lookup` could never reach.
+- `DistrictIndex` is keyed by `pdf_parser::DistrictKey` — the district name with whitespace stripped, never empty. Its field is private and it has no `Borrow<str>`, so a lookup cannot skip normalization. `DistrictIndex::from_pairs` builds keys from what it is given and drops names that have none.

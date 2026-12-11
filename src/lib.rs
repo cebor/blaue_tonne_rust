@@ -13,6 +13,7 @@ pub(crate) mod openapi;
 pub(crate) mod router;
 pub(crate) mod state;
 
+pub use download::MAX_PDF_BYTES;
 pub use middleware::ResolvedClientIp;
 pub use router::build_router;
 pub use state::AppState;

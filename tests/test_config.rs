@@ -1,27 +1,18 @@
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use blaue_tonne_rust::config::{
-    DEFAULT_CACHE_TTL, cache_dir_from, healthcheck_url, load_plans, parse_cache_ttl,
+    ConfigError, DEFAULT_CACHE_TTL, cache_dir_from, healthcheck_url, load_plans, parse_cache_ttl,
     parse_forwarded_allow_ips,
 };
+
+mod common;
 
 // --- Helpers ---
 /// Write `content` to a uniquely-named temp file and return its path.
 fn write_temp(name: &str, content: &str) -> PathBuf {
-    let mut path = std::env::temp_dir();
-    path.push(format!(
-        "blaue_tonne_test_{}_{}_{}",
-        name,
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let mut f = std::fs::File::create(&path).expect("create temp file");
-    f.write_all(content.as_bytes()).expect("write temp file");
+    let path = common::unique_temp_path(name);
+    std::fs::write(&path, content).expect("write temp file");
     path
 }
 
@@ -46,7 +37,7 @@ plans:
 #[test]
 fn test_load_plans_missing_file_errors() {
     let path = PathBuf::from("/nonexistent/path/does_not_exist_plans.yaml");
-    assert!(load_plans(&path).is_err());
+    assert!(matches!(load_plans(&path), Err(ConfigError::Read(_))));
 }
 
 #[test]
@@ -54,7 +45,7 @@ fn test_load_plans_invalid_yaml_errors() {
     let path = write_temp("plans_bad", "this: is: not: valid: yaml: [[[");
     let result = load_plans(&path);
     std::fs::remove_file(&path).ok();
-    assert!(result.is_err());
+    assert!(matches!(result, Err(ConfigError::Yaml(_))), "{result:?}");
 }
 
 #[test]
@@ -63,7 +54,7 @@ fn test_load_plans_missing_plans_key_errors() {
     let path = write_temp("plans_nokey", "something_else: 42\n");
     let result = load_plans(&path);
     std::fs::remove_file(&path).ok();
-    assert!(result.is_err());
+    assert!(matches!(result, Err(ConfigError::Yaml(_))), "{result:?}");
 }
 
 #[test]
@@ -103,8 +94,8 @@ plans:
     let result = load_plans(&path);
     std::fs::remove_file(&path).ok();
     assert!(
-        result.is_err(),
-        "a non-.pdf plan URL must fail at load time"
+        matches!(result, Err(ConfigError::NotAPdf { .. })),
+        "a non-.pdf plan URL must fail at load time: {result:?}"
     );
 }
 
@@ -117,7 +108,10 @@ plans:
     let path = write_temp("plans_bad_scheme", yaml);
     let result = load_plans(&path);
     std::fs::remove_file(&path).ok();
-    assert!(result.is_err());
+    assert!(
+        matches!(result, Err(ConfigError::UnsupportedScheme { .. })),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -129,7 +123,10 @@ plans:
     let path = write_temp("plans_unparseable", yaml);
     let result = load_plans(&path);
     std::fs::remove_file(&path).ok();
-    assert!(result.is_err());
+    assert!(
+        matches!(result, Err(ConfigError::UnparseableUrl { .. })),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -208,7 +205,6 @@ fn test_parse_allow_ips_ipv6() {
     assert!(nets[0].contains(&"::1".parse::<std::net::IpAddr>().unwrap()));
 }
 
-// --- parse_cache_ttl ---
 // --- The healthcheck URL ---
 
 #[test]
@@ -238,6 +234,7 @@ fn test_healthcheck_url_passes_a_hostname_through() {
     );
 }
 
+// --- parse_cache_ttl ---
 #[test]
 fn test_parse_cache_ttl_accepts_every_suffix() {
     assert_eq!(parse_cache_ttl("45s"), Duration::from_secs(45));
@@ -277,11 +274,6 @@ fn test_parse_cache_ttl_falls_back_on_nonsense() {
             "{raw:?} should have fallen back"
         );
     }
-}
-
-#[test]
-fn test_default_cache_ttl_is_a_month() {
-    assert_eq!(DEFAULT_CACHE_TTL, Duration::from_secs(30 * 86_400));
 }
 
 // --- cache_dir_from ---

@@ -3,14 +3,13 @@
 //! The URL is not re-checked here: every plan has already been through
 //! `config::validate_plan_url` while `plans.yaml` was read.
 
-use axum::http::StatusCode;
 use bytes::{Bytes, BytesMut};
-use reqwest::Client;
+use reqwest::{Client, StatusCode, header::CONTENT_TYPE};
 
 use crate::errors::PlanError;
 
 /// Upper bound on a plan PDF; the real files are a few hundred KB.
-const MAX_PDF_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_PDF_BYTES: usize = 16 * 1024 * 1024;
 
 /// Maps a transport-level failure to a plan fault. Reached from both `send` and
 /// the body reads; `e` says which, and whether it was a timeout.
@@ -36,7 +35,7 @@ pub async fn download_pdf(client: &Client, url: &str) -> Result<Bytes, PlanError
 
     let content_type = response
         .headers()
-        .get("content-type")
+        .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_lowercase();

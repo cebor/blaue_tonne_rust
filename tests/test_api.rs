@@ -16,25 +16,25 @@ use common::{body_to_json, get, state_from_fixture};
 
 // --- Helpers ---
 
-fn fake_dates(district: &str) -> Option<Vec<NaiveDate>> {
+fn fake_dates(district: &str) -> Vec<NaiveDate> {
     match district {
-        "Kolbermoor" => Some(vec![
+        "Kolbermoor" => vec![
             NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
             NaiveDate::from_ymd_opt(2026, 2, 15).unwrap(),
-        ]),
-        "Bad Aibling" => Some(vec![
+        ],
+        "Bad Aibling" => vec![
             NaiveDate::from_ymd_opt(2026, 1, 20).unwrap(),
             NaiveDate::from_ymd_opt(2026, 2, 20).unwrap(),
-        ]),
-        "Prien a. Chiemsee" => Some(vec![
+        ],
+        "Prien a. Chiemsee" => vec![
             NaiveDate::from_ymd_opt(2026, 1, 25).unwrap(),
             NaiveDate::from_ymd_opt(2026, 2, 25).unwrap(),
-        ]),
-        "Aschau" => Some(vec![NaiveDate::from_ymd_opt(2026, 1, 10).unwrap()]),
-        "Bruckmühl 1" => Some(vec![NaiveDate::from_ymd_opt(2026, 1, 11).unwrap()]),
-        "Feldkirchen 2" => Some(vec![NaiveDate::from_ymd_opt(2026, 1, 12).unwrap()]),
-        "Raubling 3" => Some(vec![NaiveDate::from_ymd_opt(2026, 1, 13).unwrap()]),
-        _ => None,
+        ],
+        "Aschau" => vec![NaiveDate::from_ymd_opt(2026, 1, 10).unwrap()],
+        "Bruckmühl 1" => vec![NaiveDate::from_ymd_opt(2026, 1, 11).unwrap()],
+        "Feldkirchen 2" => vec![NaiveDate::from_ymd_opt(2026, 1, 12).unwrap()],
+        "Raubling 3" => vec![NaiveDate::from_ymd_opt(2026, 1, 13).unwrap()],
+        _ => panic!("no fake dates for {district:?}"),
     }
 }
 
@@ -69,7 +69,7 @@ async fn test_root_redirects_to_the_docs() {
 
 #[tokio::test]
 async fn test_get_dates_valid_district() {
-    let state = state_with_dates([("Kolbermoor", fake_dates("Kolbermoor").unwrap())]);
+    let state = state_with_dates([("Kolbermoor", fake_dates("Kolbermoor"))]);
 
     let response = get(state, "/lk_rosenheim?district=Kolbermoor").await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -162,11 +162,8 @@ async fn test_whitespace_variants_resolve_to_the_same_district() {
 #[tokio::test]
 async fn test_districts_are_answered_independently() {
     let state = state_with_dates([
-        ("Kolbermoor", fake_dates("Kolbermoor").unwrap()),
-        (
-            "Prien a. Chiemsee",
-            fake_dates("Prien a. Chiemsee").unwrap(),
-        ),
+        ("Kolbermoor", fake_dates("Kolbermoor")),
+        ("Prien a. Chiemsee", fake_dates("Prien a. Chiemsee")),
     ]);
     let app = build_router(state, vec![]);
 
@@ -205,8 +202,7 @@ macro_rules! api_district_test {
     ($name:ident, $district:expr) => {
         #[tokio::test]
         async fn $name() {
-            let dates = fake_dates($district)
-                .unwrap_or_else(|| vec![chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()]);
+            let dates = fake_dates($district);
             let state = state_with_dates([($district, dates)]);
             let encoded = urlencoding::encode($district);
             let response = get(state, &format!("/lk_rosenheim?district={}", encoded)).await;

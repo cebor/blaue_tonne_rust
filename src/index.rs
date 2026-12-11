@@ -4,6 +4,7 @@
 //! corrected PDF under an unchanged URL — is picked up on restart only.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -13,7 +14,7 @@ use reqwest::Client;
 use crate::cache::PdfCache;
 use crate::download::download_pdf;
 use crate::errors::PlanError;
-use crate::pdf_parser::{District, index_districts, normalize_district};
+use crate::pdf_parser::{District, DistrictKey, index_districts};
 
 /// Whole-exchange timeout for fetching one plan PDF at startup.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -21,15 +22,12 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// All known districts and their collection dates. Immutable once built.
 #[derive(Debug, Default)]
 pub struct DistrictIndex {
-    districts: HashMap<String, District>,
+    districts: HashMap<DistrictKey, District>,
 }
 
 impl DistrictIndex {
-    /// Look a district up by its [`normalize_district`]ed name.
-    pub fn lookup(&self, normalized_district: &str) -> Option<&[NaiveDate]> {
-        self.districts
-            .get(normalized_district)
-            .map(|d| d.dates.as_slice())
+    pub fn lookup(&self, key: &DistrictKey) -> Option<&[NaiveDate]> {
+        self.districts.get(key).map(|d| d.dates.as_slice())
     }
 
     /// Every district's printed name, sorted — the list `/docs` offers.
@@ -51,17 +49,61 @@ impl DistrictIndex {
     }
 
     /// Build an index from ready-made entries, for tests that want a known set
-    /// of districts without a PDF. Normalizes the keys, so a caller cannot seed
-    /// an entry that `lookup` could never reach; the name as given stays the
-    /// printed one.
+    /// of districts without a PDF. The name as given stays the printed one.
+    ///
+    /// An entry whose name is empty after normalization is dropped: no lookup
+    /// could reach it.
     pub fn from_pairs(entries: impl IntoIterator<Item = (String, Vec<NaiveDate>)>) -> Self {
         Self {
             districts: entries
                 .into_iter()
-                .map(|(name, dates)| (normalize_district(&name), District { name, dates }))
+                .filter_map(|(name, dates)| {
+                    Some((DistrictKey::new(&name)?, District { name, dates }))
+                })
                 .collect(),
         }
     }
+
+    /// Merge one plan into the index. A district already present keeps its first
+    /// printed name and gets the new dates appended in plan order — not
+    /// deduplicated, not sorted.
+    fn add_plan(&mut self, districts: HashMap<DistrictKey, District>) {
+        for (key, district) in districts {
+            match self.districts.entry(key) {
+                Entry::Occupied(mut known) => known.get_mut().dates.extend(district.dates),
+                Entry::Vacant(slot) => {
+                    slot.insert(district);
+                }
+            }
+        }
+    }
+}
+
+/// Where a plan's districts came from. Its `as_str` is the `source` field of
+/// the "indexed plan" log line, which operators filter on.
+#[derive(Clone, Copy)]
+enum PlanSource {
+    Url,
+    Cache,
+    StaleCache,
+}
+
+impl PlanSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Url => "url",
+            Self::Cache => "cache",
+            Self::StaleCache => "stale-cache",
+        }
+    }
+}
+
+/// One plan's districts and where they were read from.
+struct LoadedPlan {
+    districts: HashMap<DistrictKey, District>,
+    source: PlanSource,
+    /// Zero for [`PlanSource::Url`], the cached file's age otherwise.
+    age: Duration,
 }
 
 /// Download and parse every configured plan into one index.
@@ -86,105 +128,17 @@ pub async fn build_index(
     let mut plans_indexed = 0usize;
 
     for url in plan_urls {
-        // Reported as fields on the single INFO line at the end of the loop
-        // body. `age` is zero for `url` and the file's age otherwise.
-        let mut source = "url";
-        let mut age = Duration::ZERO;
-
-        // A fresh cached copy answers the plan without touching the network. If
-        // it will not parse, the entry is bad rather than the plan: refetch.
-        let mut parsed = match cache.get(url).filter(|c| c.fresh) {
-            Some(cached) => match parse_plan(cached.bytes).await {
-                Ok(parsed) => {
-                    source = "cache";
-                    age = cached.age;
-                    Some(parsed)
-                }
-                Err(e) => {
-                    tracing::warn!(%url, error = %e, "cached copy is unusable, refetching");
-                    None
-                }
-            },
-            None => None,
+        let Some(plan) = load_plan(&client, cache, url).await? else {
+            continue;
         };
-
-        if parsed.is_none() {
-            match download_pdf(&client, url).await {
-                // Parse before write, so bytes that will not parse never reach
-                // the cache.
-                Ok(bytes) => {
-                    parsed = Some(parse_plan(bytes.clone()).await?);
-                    cache.put(url, &bytes);
-                }
-
-                // 404 means retired, so the cache is not consulted: a copy would
-                // keep a withdrawn plan alive for as long as the file survives.
-                Err(PlanError::Retired(_)) => {
-                    tracing::warn!(
-                        %url,
-                        "plan is gone upstream, skipping it — prune it from plans.yaml"
-                    );
-                    continue;
-                }
-
-                // Source unreachable: fall back to an expired copy, with a WARN
-                // as the only signal that this happened.
-                Err(e) => {
-                    let Some(stale) = cache.get(url) else {
-                        return Err(e);
-                    };
-
-                    match parse_plan(stale.bytes).await {
-                        Ok(from_cache) => {
-                            tracing::warn!(
-                                %url,
-                                error = %e,
-                                age_secs = stale.age.as_secs(),
-                                "plan could not be fetched, serving a stale cached copy"
-                            );
-                            source = "stale-cache";
-                            age = stale.age;
-                            parsed = Some(from_cache);
-                        }
-                        // Report the download error, not the parse error: the
-                        // failed fetch is the cause.
-                        Err(parse_error) => {
-                            tracing::warn!(
-                                %url,
-                                error = %parse_error,
-                                "stale cached copy is unusable too"
-                            );
-                            return Err(e);
-                        }
-                    }
-                }
-            }
-        }
-
-        let districts = parsed.iter().flatten().count();
-
-        // Dates for a district several plans carry are concatenated in plan
-        // order — not deduplicated, not sorted. The first plan's spelling of the
-        // name is the one kept.
-        for (key, district) in parsed.into_iter().flatten() {
-            index
-                .districts
-                .entry(key)
-                .or_insert_with(|| District {
-                    name: district.name,
-                    dates: Vec::new(),
-                })
-                .dates
-                .extend(district.dates);
-        }
-
         tracing::info!(
             %url,
-            source,
-            age_secs = age.as_secs(),
-            districts,
+            source = plan.source.as_str(),
+            age_secs = plan.age.as_secs(),
+            districts = plan.districts.len(),
             "indexed plan"
         );
+        index.add_plan(plan.districts);
         plans_indexed += 1;
     }
 
@@ -208,13 +162,111 @@ pub async fn build_index(
     Ok(index)
 }
 
-/// Parse one plan's bytes on a blocking thread.
+/// Fresh cache entry, else the source, else an expired cache entry.
+/// `Ok(None)`: retired upstream (404).
+async fn load_plan(
+    client: &Client,
+    cache: &PdfCache,
+    url: &str,
+) -> Result<Option<LoadedPlan>, PlanError> {
+    if let Some(plan) = fresh_cached_plan(cache, url).await {
+        return Ok(Some(plan));
+    }
+
+    match download_pdf(client, url).await {
+        Ok(bytes) => {
+            // Parse before write, so bytes that will not parse never reach the
+            // cache.
+            let districts = parse_plan(url, bytes.clone()).await?;
+            cache.put(url, &bytes);
+            Ok(Some(LoadedPlan {
+                districts,
+                source: PlanSource::Url,
+                age: Duration::ZERO,
+            }))
+        }
+
+        // 404 means retired, so the cache is not consulted: a copy would keep a
+        // withdrawn plan alive for as long as the file survives.
+        Err(PlanError::Retired(_)) => {
+            tracing::warn!(
+                %url,
+                "plan is gone upstream, skipping it — prune it from plans.yaml"
+            );
+            Ok(None)
+        }
+
+        Err(download_error) => stale_cached_plan(cache, url, download_error)
+            .await
+            .map(Some),
+    }
+}
+
+/// A cached copy within its TTL. One that will not parse means the entry is bad
+/// rather than the plan: WARN, and `None` so the caller refetches.
+async fn fresh_cached_plan(cache: &PdfCache, url: &str) -> Option<LoadedPlan> {
+    let cached = cache.get(url).filter(|c| c.fresh)?;
+    match parse_plan(url, cached.bytes).await {
+        Ok(districts) => Some(LoadedPlan {
+            districts,
+            source: PlanSource::Cache,
+            age: cached.age,
+        }),
+        Err(e) => {
+            tracing::warn!(%url, error = %e, "cached copy is unusable, refetching");
+            None
+        }
+    }
+}
+
+/// The source is unreachable: fall back to an expired copy, with a WARN as the
+/// only signal that this happened. Without a usable copy, `download_error` is
+/// returned — the failed fetch is the cause, not the parse.
+async fn stale_cached_plan(
+    cache: &PdfCache,
+    url: &str,
+    download_error: PlanError,
+) -> Result<LoadedPlan, PlanError> {
+    let Some(stale) = cache.get(url) else {
+        return Err(download_error);
+    };
+
+    match parse_plan(url, stale.bytes).await {
+        Ok(districts) => {
+            tracing::warn!(
+                %url,
+                error = %download_error,
+                age_secs = stale.age.as_secs(),
+                "plan could not be fetched, serving a stale cached copy"
+            );
+            Ok(LoadedPlan {
+                districts,
+                source: PlanSource::StaleCache,
+                age: stale.age,
+            })
+        }
+        Err(parse_error) => {
+            tracing::warn!(
+                %url,
+                error = %parse_error,
+                "stale cached copy is unusable too"
+            );
+            Err(download_error)
+        }
+    }
+}
+
+/// Parse one plan's bytes on a blocking thread. A failure names `url`.
 ///
 /// `spawn_blocking` for the panic, not for the runtime: `pdf_oxide` is fed
 /// third-party bytes and a panic in it arrives here as a `JoinError`, becoming a
 /// `PlanError` instead of a backtrace on stderr and exit 101.
-async fn parse_plan(pdf_bytes: Bytes) -> Result<HashMap<String, District>, PlanError> {
+async fn parse_plan(
+    url: &str,
+    pdf_bytes: Bytes,
+) -> Result<HashMap<DistrictKey, District>, PlanError> {
     tokio::task::spawn_blocking(move || index_districts(&pdf_bytes))
         .await
-        .map_err(|e| PlanError::failed(format!("PDF parse task failed: {e}")))?
+        .unwrap_or_else(|e| Err(PlanError::failed(format!("PDF parse task failed: {e}"))))
+        .map_err(|e| PlanError::failed(format!("{url}: {e}")))
 }

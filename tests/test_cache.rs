@@ -8,7 +8,7 @@ use blaue_tonne_rust::errors::PlanError;
 use blaue_tonne_rust::index::build_index;
 
 mod common;
-use common::{EventRecorder, mock_fixture, temp_dir};
+use common::{EventRecorder, key, mock_fixture, mock_pdf, temp_dir};
 
 /// A TTL long enough that nothing in a test run can outlive it.
 const FRESH: Duration = Duration::from_secs(3600);
@@ -50,7 +50,7 @@ async fn test_a_second_start_reads_the_plan_from_disk_and_makes_no_request() {
 
     mock.assert_async().await;
     assert_eq!(first.len(), second.len());
-    assert!(second.lookup("Kolbermoor").is_some());
+    assert!(second.lookup(&key("Kolbermoor")).is_some());
     assert_eq!(files_in(&dir).len(), 1, "one plan, one cache file");
 
     // The `source` field is filtered on, so its values are part of the
@@ -110,7 +110,7 @@ async fn test_an_expired_entry_is_downloaded_again() {
     let second = build_index(&plans, &cache).await.expect("second start");
 
     mock.assert_async().await;
-    assert!(second.lookup("Kolbermoor").is_some());
+    assert!(second.lookup(&key("Kolbermoor")).is_some());
 
     cleanup(&dir);
 }
@@ -141,7 +141,7 @@ async fn test_an_unreachable_source_falls_back_to_the_expired_copy() {
         .await
         .expect("an outage with a cached copy must not keep the service down");
 
-    assert!(index.lookup("Kolbermoor").is_some());
+    assert!(index.lookup(&key("Kolbermoor")).is_some());
     let warnings = recorder.at(tracing::Level::WARN);
     assert!(
         warnings.iter().any(|w| w.contains("stale cached copy")),
@@ -236,7 +236,7 @@ async fn test_a_corrupt_cache_file_is_replaced_rather_than_fatal() {
         .await
         .expect("a bad cache entry must be recoverable");
 
-    assert!(index.lookup("Kolbermoor").is_some());
+    assert!(index.lookup(&key("Kolbermoor")).is_some());
     let warnings = recorder.at(tracing::Level::WARN);
     assert!(
         warnings.iter().any(|w| w.contains("unusable")),
@@ -252,13 +252,7 @@ async fn test_bytes_that_will_not_parse_are_never_cached() {
     let mut server = mockito::Server::new_async().await;
     // 200 and the right content-type, but bytes the parser cannot read: the
     // download succeeds, so `put` is reachable.
-    let _mock = server
-        .mock("GET", "/schedule.pdf")
-        .with_status(200)
-        .with_header("content-type", "application/pdf")
-        .with_body("not a pdf at all")
-        .create_async()
-        .await;
+    let _mock = mock_pdf(&mut server, "/schedule.pdf", "not a pdf at all").await;
 
     let plans = [format!("{}/schedule.pdf", server.url())];
     let cache = PdfCache::new(dir.clone(), FRESH);
@@ -309,38 +303,17 @@ async fn test_a_disabled_cache_neither_reads_nor_writes() {
     cleanup(&dir);
 }
 
-// --- PdfCache::from_env ---
-//
-// One `#[test]` for both cases: they mutate process-wide environment variables,
-// which is not safe while other tests run in parallel. The pure resolution logic
-// is tested without `set_var` in `test_config.rs`.
+// --- PdfCache::open ---
 
 #[test]
-fn test_from_env_covers_the_off_switch_and_an_unusable_directory() {
-    let previous = std::env::var("PDF_CACHE_DIR").ok();
-
-    // Set but empty: the cache is off. Unset would mean the default location.
-    unsafe { std::env::set_var("PDF_CACHE_DIR", "") };
-    assert!(
-        !PdfCache::from_env().is_enabled(),
-        "an empty PDF_CACHE_DIR is the documented off switch"
-    );
-
+fn test_an_uncreatable_cache_directory_disables_the_cache() {
+    let dir = temp_dir("cache_open");
     // A path that cannot become a directory, because it is a file.
-    let dir = temp_dir("cache_env");
     let blocker = dir.join("not-a-directory");
     std::fs::write(&blocker, b"").expect("create blocking file");
-    unsafe { std::env::set_var("PDF_CACHE_DIR", &blocker) };
     assert!(
-        !PdfCache::from_env().is_enabled(),
+        !PdfCache::open(Some(blocker), FRESH).is_enabled(),
         "an uncreatable directory degrades to no cache"
     );
-
-    unsafe {
-        match previous {
-            Some(v) => std::env::set_var("PDF_CACHE_DIR", v),
-            None => std::env::remove_var("PDF_CACHE_DIR"),
-        }
-    }
     cleanup(&dir);
 }
