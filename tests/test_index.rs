@@ -10,7 +10,10 @@ use blaue_tonne_rust::index::build_index;
 use blaue_tonne_rust::pdf_parser::index_districts;
 
 mod common;
-use common::{EventRecorder, blank_pdf_bytes, body_to_json, fixture_pdf_bytes, get, mock_fixture};
+use common::{
+    EventRecorder, blank_pdf_bytes, body_to_json, fixture_pdf_bytes, get, mock_fixture,
+    plan_fixture_bytes,
+};
 
 // --- Happy path ---
 
@@ -344,6 +347,48 @@ async fn test_dates_from_several_plans_are_concatenated() {
         index.lookup("Vogtareuth").map(<[_]>::len),
         Some(from_one_plan * 2)
     );
+}
+
+#[tokio::test]
+async fn test_last_and_next_years_plans_are_served_in_plan_order() {
+    let dates_of = |year| {
+        index_districts(&plan_fixture_bytes(year))
+            .expect("fixture must parse")
+            .remove("Albaching")
+            .expect("every fixture carries Albaching")
+            .dates
+    };
+    let expected = [dates_of(2026), dates_of(2027)].concat();
+
+    let mut server = mockito::Server::new_async().await;
+    let mut mocks = Vec::new();
+    for year in [2026, 2027] {
+        mocks.push(
+            server
+                .mock("GET", format!("/{year}.pdf").as_str())
+                .with_status(200)
+                .with_header("content-type", "application/pdf")
+                .with_body(plan_fixture_bytes(year))
+                .create_async()
+                .await,
+        );
+    }
+
+    let index = build_index(
+        &[
+            format!("{}/2026.pdf", server.url()),
+            format!("{}/2027.pdf", server.url()),
+        ],
+        &PdfCache::disabled(),
+    )
+    .await
+    .expect("both plans must index");
+
+    let served = index.lookup("Albaching").expect("Albaching must be indexed");
+    assert_eq!(served, expected.as_slice());
+    // Plans configured in chronological order keep the answer sorted across the
+    // year boundary.
+    assert!(served.windows(2).all(|w| w[0] < w[1]), "{served:?}");
 }
 
 // --- A plan URL may carry a query string: the `.pdf` check looks at the path ---

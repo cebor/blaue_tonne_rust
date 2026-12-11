@@ -43,10 +43,15 @@ pub fn temp_dir(name: &str) -> std::path::PathBuf {
     path
 }
 
-pub fn fixture_pdf_bytes() -> Bytes {
+/// The committed plan of `year`, `tests/fixtures/lk_rosenheim_{year}.pdf`.
+pub fn plan_fixture_bytes(year: u16) -> Bytes {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/lk_rosenheim_2026.pdf");
+        .join(format!("tests/fixtures/lk_rosenheim_{year}.pdf"));
     Bytes::from(std::fs::read(&path).expect("fixture PDF not found"))
+}
+
+pub fn fixture_pdf_bytes() -> Bytes {
+    plan_fixture_bytes(2026)
 }
 
 /// A minimal, valid one-page PDF: it parses, and carries no district table.

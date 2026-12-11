@@ -1,16 +1,13 @@
-use std::path::PathBuf;
+use chrono::Datelike;
 
 use blaue_tonne_rust::errors::PlanError;
 use blaue_tonne_rust::pdf_parser::{index_districts, normalize_district};
 
 mod common;
-use common::blank_pdf_bytes;
+use common::{blank_pdf_bytes, plan_fixture_bytes};
 
-fn fixture_pdf() -> Vec<u8> {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lk_rosenheim_2026.pdf");
-    std::fs::read(&path).expect("fixture PDF not found")
-}
+/// Every committed plan; each runs through the same assertions.
+const FIXTURE_YEARS: [u16; 2] = [2026, 2027];
 
 // --- Every known district appears in the index with at least one date ---
 //
@@ -24,17 +21,21 @@ macro_rules! district_tests {
         $(
             #[test]
             fn $name() {
-                let pdf = fixture_pdf();
-                let index = index_districts(&pdf)
-                    .unwrap_or_else(|e| panic!("fixture failed to index: {:?}", e));
-                let district = index
-                    .get(&normalize_district($district))
-                    .unwrap_or_else(|| panic!("district '{}' is not in the index", $district));
-                assert!(
-                    !district.dates.is_empty(),
-                    "no dates indexed for district '{}'",
-                    $district
-                );
+                for year in FIXTURE_YEARS {
+                    let index = index_districts(&plan_fixture_bytes(year))
+                        .unwrap_or_else(|e| panic!("{} fixture failed to index: {:?}", year, e));
+                    let district = index
+                        .get(&normalize_district($district))
+                        .unwrap_or_else(|| {
+                            panic!("district '{}' is not in the {} index", $district, year)
+                        });
+                    assert!(
+                        !district.dates.is_empty(),
+                        "no dates indexed for district '{}' in {}",
+                        $district,
+                        year
+                    );
+                }
             }
         )*
     };
@@ -97,9 +98,10 @@ district_tests! {
 
 #[test]
 fn test_unknown_district_is_absent_from_the_index() {
-    let pdf = fixture_pdf();
-    let index = index_districts(&pdf).expect("fixture must index");
-    assert!(!index.contains_key("NonexistentDistrict"));
+    for year in FIXTURE_YEARS {
+        let index = index_districts(&plan_fixture_bytes(year)).expect("fixture must index");
+        assert!(!index.contains_key("NonexistentDistrict"), "{year}");
+    }
 }
 
 #[test]
@@ -115,18 +117,19 @@ fn test_invalid_bytes_rejected() {
 
 #[test]
 fn test_every_page_of_the_document_is_read() {
-    // The fixture's districts are split across its two pages, so an index that
+    // Each fixture's districts are split across its two pages, so an index that
     // stopped after the first would be missing the second page's names.
-    let pdf = fixture_pdf();
-    let index = index_districts(&pdf).expect("fixture must index");
-    assert!(
-        index.contains_key(&normalize_district("Albaching")),
-        "page 1"
-    );
-    assert!(
-        index.contains_key(&normalize_district("Vogtareuth")),
-        "page 2"
-    );
+    for year in FIXTURE_YEARS {
+        let index = index_districts(&plan_fixture_bytes(year)).expect("fixture must index");
+        assert!(
+            index.contains_key(&normalize_district("Albaching")),
+            "{year}: page 1"
+        );
+        assert!(
+            index.contains_key(&normalize_district("Vogtareuth")),
+            "{year}: page 2"
+        );
+    }
 }
 
 #[test]
@@ -140,15 +143,105 @@ fn test_the_index_holds_the_districts_and_nothing_else() {
     // one, rows next to the table — the "Altpapiertonne" heading above the
     // first district, the address line below the last — index as districts and
     // the startup log reports more of them than the plan has.
-    let pdf = fixture_pdf();
-    let index = index_districts(&pdf).expect("fixture must index");
-
-    let mut indexed: Vec<&String> = index.keys().collect();
-    indexed.sort();
     let mut expected: Vec<String> = DISTRICTS.iter().map(|d| normalize_district(d)).collect();
     expected.sort();
 
-    assert_eq!(indexed, expected.iter().collect::<Vec<_>>());
+    for year in FIXTURE_YEARS {
+        let index = index_districts(&plan_fixture_bytes(year)).expect("fixture must index");
+        let mut indexed: Vec<&String> = index.keys().collect();
+        indexed.sort();
+        assert_eq!(indexed, expected.iter().collect::<Vec<_>>(), "{year}");
+    }
+}
+
+#[test]
+fn test_every_district_has_a_years_worth_of_ascending_dates() {
+    // A date row paired with the wrong name row — swapped before/after, or a
+    // neighbouring district's — shows up as a wrong count, a foreign year or an
+    // out-of-order date.
+    for year in FIXTURE_YEARS {
+        let index = index_districts(&plan_fixture_bytes(year)).expect("fixture must index");
+        for district in index.values() {
+            let dates = &district.dates;
+            assert!(
+                (13..=14).contains(&dates.len()),
+                "{year} {}: {} dates",
+                district.name,
+                dates.len()
+            );
+            assert!(
+                dates.iter().all(|d| d.year() == i32::from(year)),
+                "{year} {}: {dates:?}",
+                district.name
+            );
+            assert!(
+                dates.windows(2).all(|w| w[0] < w[1]),
+                "{year} {}: not ascending: {dates:?}",
+                district.name
+            );
+        }
+    }
+}
+
+#[test]
+fn test_the_2027_plan_is_indexed_as_printed() {
+    let index = index_districts(&plan_fixture_bytes(2027)).expect("fixture must index");
+
+    let cases: [(&str, &[&str]); 4] = [
+        // First entry, page 1.
+        (
+            "Albaching",
+            &[
+                "2027-01-05", "2027-02-02", "2027-03-02", "2027-03-31", "2027-04-27",
+                "2027-05-25", "2027-06-22", "2027-07-20", "2027-08-17", "2027-09-14",
+                "2027-10-12", "2027-11-09", "2027-12-07",
+            ],
+        ),
+        // Fourteen dates; printed with a trailing space.
+        (
+            "Aschau",
+            &[
+                "2027-01-02", "2027-01-29", "2027-02-26", "2027-03-25", "2027-04-23",
+                "2027-05-22", "2027-06-18", "2027-07-16", "2027-08-13", "2027-09-10",
+                "2027-10-08", "2027-11-06", "2027-12-03", "2027-12-31",
+            ],
+        ),
+        // Name split across two spans.
+        (
+            "Großkarolinenfeld 1",
+            &[
+                "2027-01-19", "2027-02-16", "2027-03-16", "2027-04-13", "2027-05-11",
+                "2027-06-08", "2027-07-06", "2027-08-03", "2027-08-31", "2027-09-28",
+                "2027-10-26", "2027-11-23", "2027-12-21",
+            ],
+        ),
+        // Last entry, page 2.
+        (
+            "Vogtareuth",
+            &[
+                "2027-01-07", "2027-02-03", "2027-03-03", "2027-04-01", "2027-04-28",
+                "2027-05-26", "2027-06-23", "2027-07-21", "2027-08-18", "2027-09-15",
+                "2027-10-13", "2027-11-10", "2027-12-08",
+            ],
+        ),
+    ];
+
+    for (name, expected) in cases {
+        let district = index
+            .get(&normalize_district(name))
+            .unwrap_or_else(|| panic!("district '{name}' is not in the 2027 index"));
+        assert_eq!(district.name, name);
+        let dates: Vec<String> = district
+            .dates
+            .iter()
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .collect();
+        assert_eq!(dates, expected, "{name}");
+    }
+
+    // The plan prints 652 `dd.mm.yy` cells; a dropped or doubled row changes the sum.
+    let total: usize = index.values().map(|d| d.dates.len()).sum();
+    assert_eq!(total, 652);
 }
 
 // --- normalize_district, the rule the index is keyed on ---
@@ -179,12 +272,13 @@ fn test_normalize_district_is_idempotent() {
 fn test_index_keys_are_already_normalized() {
     // The handler looks up the normalized name, so a key that changes under
     // normalization would be unreachable over HTTP.
-    let pdf = fixture_pdf();
-    let index = index_districts(&pdf).expect("fixture must index");
-    for key in index.keys() {
-        assert_eq!(&normalize_district(key), key, "index key {key:?}");
+    for year in FIXTURE_YEARS {
+        let index = index_districts(&plan_fixture_bytes(year)).expect("fixture must index");
+        for key in index.keys() {
+            assert_eq!(&normalize_district(key), key, "{year}: index key {key:?}");
+        }
+        assert!(index.contains_key(&normalize_district("Bad Aibling")), "{year}");
     }
-    assert!(index.contains_key(&normalize_district("Bad Aibling")));
 }
 
 // A readable PDF without a district table is not an error: it contributes

@@ -37,7 +37,8 @@ blaue_tonne_rust/
 │   ├── test_middleware.rs        # Client-IP middleware tests
 │   ├── test_errors.rs            # AppError → HTTP response tests
 │   └── fixtures/
-│       └── lk_rosenheim_2026.pdf
+│       ├── lk_rosenheim_2026.pdf
+│       └── lk_rosenheim_2027.pdf
 ├── plans.yaml                    # Configuration: PDF URLs
 ├── Cargo.toml
 ├── Dockerfile                    # Multi-stage Docker build
