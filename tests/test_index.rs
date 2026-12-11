@@ -384,7 +384,9 @@ async fn test_last_and_next_years_plans_are_served_in_plan_order() {
     .await
     .expect("both plans must index");
 
-    let served = index.lookup("Albaching").expect("Albaching must be indexed");
+    let served = index
+        .lookup("Albaching")
+        .expect("Albaching must be indexed");
     assert_eq!(served, expected.as_slice());
     // Plans configured in chronological order keep the answer sorted across the
     // year boundary.
