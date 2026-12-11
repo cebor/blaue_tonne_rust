@@ -30,7 +30,8 @@ impl DistrictIndex {
         self.districts.get(key).map(|d| d.dates.as_slice())
     }
 
-    /// Every district's printed name, sorted — the list `/docs` offers.
+    /// Every district's printed name, sorted — the list `/docs` and
+    /// `GET /lk_rosenheim/districts` offer.
     ///
     /// Sorted by code point, so umlaut initials land after `Z`. Deterministic is
     /// what a dropdown needs; collation is not worth a dependency.

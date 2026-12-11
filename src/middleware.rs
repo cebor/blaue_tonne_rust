@@ -18,9 +18,11 @@ pub struct ResolvedClientIp(pub IpAddr);
 /// Resolve the real client IP and insert it as a [`ResolvedClientIp`] extension.
 ///
 /// If the connecting peer is listed in `allow_ips` (the trusted-proxy
-/// allowlist), the leftmost `X-Forwarded-For` entry is used; otherwise the
-/// socket peer IP. Falls back to `127.0.0.1` when no `ConnectInfo` is present,
-/// as in unit tests using `oneshot`.
+/// allowlist), the client is the rightmost `X-Forwarded-For` entry that is not
+/// itself a trusted proxy; if every entry is trusted, the leftmost one. An
+/// unparseable entry on the way, or no entry at all, means the socket peer.
+/// An untrusted peer is always used as-is. Falls back to `127.0.0.1` when no
+/// `ConnectInfo` is present, as in unit tests using `oneshot`.
 pub async fn resolve_client_ip(
     State(allow_ips): State<Arc<Vec<IpNet>>>,
     mut req: Request,
@@ -32,7 +34,7 @@ pub async fn resolve_client_ip(
         .map(|ci| ci.0.ip());
     let client_ip = match peer {
         Some(peer) if allow_ips.iter().any(|net| net.contains(&peer)) => {
-            leftmost_forwarded_for(req.headers()).unwrap_or(peer)
+            client_from_forwarded_for(req.headers(), &allow_ips).unwrap_or(peer)
         }
         Some(peer) => peer,
         None => IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -42,17 +44,21 @@ pub async fn resolve_client_ip(
     next.run(req).await
 }
 
-/// The leftmost `X-Forwarded-For` entry, if it parses as an IP address.
-fn leftmost_forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
-    headers
-        .get("x-forwarded-for")?
-        .to_str()
-        .ok()?
-        .split(',')
-        .next()?
-        .trim()
-        .parse()
-        .ok()
+/// Walks every `X-Forwarded-For` entry right to left, across all header lines,
+/// and returns the first one not in `trusted`; the leftmost entry when all are.
+/// `None` on a missing header, a non-UTF-8 line, or an entry that is not an IP.
+fn client_from_forwarded_for(headers: &HeaderMap, trusted: &[IpNet]) -> Option<IpAddr> {
+    let mut leftmost = None;
+    for line in headers.get_all("x-forwarded-for").iter().rev() {
+        for entry in line.to_str().ok()?.split(',').rev() {
+            let ip: IpAddr = entry.trim().parse().ok()?;
+            if !trusted.iter().any(|net| net.contains(&ip)) {
+                return Some(ip);
+            }
+            leftmost = Some(ip);
+        }
+    }
+    leftmost
 }
 
 /// Span factory for `TraceLayer`: one span per request with method, URI and the

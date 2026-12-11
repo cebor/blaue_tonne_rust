@@ -55,7 +55,7 @@ async fn test_resolve_ip_no_connect_info_falls_back_to_localhost() {
 }
 
 #[tokio::test]
-async fn test_resolve_ip_trusted_proxy_uses_leftmost_xff() {
+async fn test_resolve_ip_trusted_proxy_uses_rightmost_untrusted_xff() {
     let peer: SocketAddr = "10.0.0.1:5000".parse().unwrap();
     let response = router(vec![ip("10.0.0.1")])
         .oneshot(
@@ -68,7 +68,42 @@ async fn test_resolve_ip_trusted_proxy_uses_leftmost_xff() {
         )
         .await
         .unwrap();
+    assert_eq!(body_to_string(response).await, "5.6.7.8");
+}
+
+#[tokio::test]
+async fn test_resolve_ip_skips_trusted_hops_in_xff() {
+    let peer: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+    let response = router(vec!["10.0.0.0/8".parse().unwrap()])
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("x-forwarded-for", "6.6.6.6, 1.2.3.4, 10.0.0.2")
+                .extension(ConnectInfo(peer))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(body_to_string(response).await, "1.2.3.4");
+}
+
+#[tokio::test]
+async fn test_resolve_ip_reads_every_xff_header_line() {
+    let peer: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+    let response = router(vec![ip("10.0.0.1")])
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("x-forwarded-for", "1.2.3.4")
+                .header("x-forwarded-for", "5.6.7.8")
+                .extension(ConnectInfo(peer))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_to_string(response).await, "5.6.7.8");
 }
 
 #[tokio::test]

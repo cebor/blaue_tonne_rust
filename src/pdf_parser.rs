@@ -80,7 +80,7 @@ pub struct District {
     pub dates: Vec<NaiveDate>,
 }
 
-/// A district name in canonical form: whitespace stripped, never empty.
+/// A district name in canonical form: whitespace stripped, lowercased, never empty.
 ///
 /// District names in the PDF arrive as character fragments ("Bad Aibling" as
 /// `["B", "ad", "A", "ib", "ling"]`), so the index is keyed on this form and can
@@ -91,7 +91,11 @@ pub struct DistrictKey(String);
 impl DistrictKey {
     /// `None` when nothing is left after stripping whitespace.
     pub fn new(name: &str) -> Option<Self> {
-        let key: String = name.chars().filter(|c| !c.is_whitespace()).collect();
+        let key: String = name
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect();
         (!key.is_empty()).then_some(Self(key))
     }
 

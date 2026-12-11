@@ -19,6 +19,9 @@ pub struct HealthResponse {
 /// Route of the collection-dates endpoint.
 pub(crate) const DATES_PATH: &str = "/lk_rosenheim";
 
+/// Route of the district-list endpoint.
+pub(crate) const DISTRICTS_PATH: &str = "/lk_rosenheim/districts";
+
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct DistrictQuery {
@@ -83,4 +86,16 @@ pub async fn lk_rosenheim_handler(
     let dates = state.index.lookup(&key).ok_or(AppError::DistrictNotFound)?;
 
     Ok(Json(dates_to_iso(dates)))
+}
+
+#[utoipa::path(
+    get,
+    path = DISTRICTS_PATH,
+    responses(
+        (status = 200, description = "Every district the dates endpoint answers for, sorted", body = Vec<String>),
+    ),
+    tag = "dates"
+)]
+pub async fn districts_handler(State(state): State<AppState>) -> Json<Vec<String>> {
+    Json(state.index.names())
 }

@@ -138,6 +138,8 @@ async fn test_whitespace_variants_resolve_to_the_same_district() {
         "BadAibling",
         "B+a+d++Aibling",
         "%20Bad%20Aibling%20",
+        "bad+aibling",
+        "BAD+AIBLING",
     ] {
         let response = app
             .clone()
@@ -276,4 +278,20 @@ async fn test_a_documented_district_is_one_the_service_answers() {
         .await;
         assert_eq!(response.status(), StatusCode::OK, "district {district:?}");
     }
+}
+
+#[tokio::test]
+async fn test_the_district_list_is_the_documented_one() {
+    let response = get(state_from_fixture(), "/lk_rosenheim/districts").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listed: Vec<String> = body_to_json(response)
+        .await
+        .as_array()
+        .expect("the district list must be a JSON array")
+        .iter()
+        .map(|v| v.as_str().expect("district names are strings").to_string())
+        .collect();
+
+    assert_eq!(listed.len(), 50);
+    assert_eq!(listed, documented_districts(state_from_fixture()).await);
 }

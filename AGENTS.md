@@ -14,7 +14,7 @@ Tests require the fixture PDF at `tests/fixtures/lk_rosenheim_2026.pdf` (already
 
 Within the traced sub-router, `ip_middleware` is added last (`.layer()`) so it is outermost and runs **before** `TraceLayer`, ensuring the span already has `client_ip`. The middleware logic lives in `src/middleware.rs`.
 
-1. **`ip_middleware`** — `middleware::resolve_client_ip`, wired up via `axum::middleware::from_fn_with_state` with the `FORWARDED_ALLOW_IPS` allowlist as state. If the connecting peer is in the allowlist, the leftmost `X-Forwarded-For` entry is used; otherwise the socket IP. Falls back to `127.0.0.1` in unit tests (no `ConnectInfo`). Inserts the `ResolvedClientIp` extension.
+1. **`ip_middleware`** — `middleware::resolve_client_ip`, wired up via `axum::middleware::from_fn_with_state` with the `FORWARDED_ALLOW_IPS` allowlist as state. If the connecting peer is in the allowlist, the client is the **rightmost** `X-Forwarded-For` entry that is not itself in the allowlist (every header line is read, in order); if all entries are trusted, the leftmost. An entry that does not parse as an IP stops the walk and the socket IP is used. The leftmost entry is never taken blindly, because the client writes it. An untrusted peer is always the socket IP. Falls back to `127.0.0.1` in unit tests (no `ConnectInfo`). Inserts the `ResolvedClientIp` extension.
 
    **`*` is resolved in `config::parse_forwarded_allow_ips`, not here.** It expands to the two default routes (`0.0.0.0/0`, `::/0`), which already contain every address, so "trust every peer" stays a value in the allowlist and `resolve_client_ip` keeps its single `contains` check. Startup logs the two networks rather than the `*` that produced them.
 2. **`TraceLayer`** — `middleware::make_request_span` creates an `info_span!` per request (method, URI, client_ip); `middleware::log_response` logs status + latency_ms at INFO.
@@ -49,7 +49,7 @@ The cost: a district whose two date rows straddle a page break would be dropped.
 
 `build_index` (`src/index.rs`) downloads and parses every plan once, before `main` binds the listener. `AppState` holds nothing but the resulting `Arc<DistrictIndex>`; the `reqwest::Client` is local to the build, because after it returns the service does no network I/O. A request is `index.lookup(&DistrictKey::new(name)?)` and nothing else.
 
-`DistrictIndex::names()` returns the printed names, sorted, and has exactly one caller: `build_router`, which hands them to `ApiDoc::with_districts`. Sorted because a `HashMap`-ordered dropdown would reshuffle on every start; sorted by code point, so umlaut initials land after `Z` — deterministic is what a dropdown needs, and collation is not worth a dependency.
+`DistrictIndex::names()` returns the printed names, sorted, and has two callers: `build_router`, which hands them to `ApiDoc::with_districts`, and `handlers::districts_handler` (`GET /lk_rosenheim/districts`), which sorts them again per request — ~50 names, not worth a second copy in `AppState`. Sorted because a `HashMap`-ordered dropdown would reshuffle on every start; sorted by code point, so umlaut initials land after `Z` — deterministic is what a dropdown needs, and collation is not worth a dependency.
 
 **A plan that can be read from neither the source nor the cache is fatal.** There is no second attempt at request time, so starting anyway would serve a district short of its dates for the lifetime of the process. `main` logs the fault at ERROR (`exiting error=…`) and exits 1.
 
@@ -181,4 +181,4 @@ See the `docker-build` skill (`.claude/skills/docker-build/SKILL.md`) for the im
 - **Edition 2024** — requires Rust ≥ 1.85.
 - No `unwrap()` in production paths; errors propagate via `AppError` (request path), `PlanError` / `ConfigError` (startup path), and end in `main`'s `Fatal`.
 - Date format from PDFs: `%d.%m.%y` (e.g. `06.01.26`). Returned as RFC 3339 UTC strings (`Utc.from_utc_datetime(&dt).to_rfc3339()`).
-- `DistrictIndex` is keyed by `pdf_parser::DistrictKey` — the district name with whitespace stripped, never empty. Its field is private and it has no `Borrow<str>`, so a lookup cannot skip normalization. `DistrictIndex::from_pairs` builds keys from what it is given and drops names that have none.
+- `DistrictIndex` is keyed by `pdf_parser::DistrictKey` — the district name with whitespace stripped and lowercased (`char::to_lowercase`, no Unicode normalization: NFD input misses), never empty. Its field is private and it has no `Borrow<str>`, so a lookup cannot skip normalization. `DistrictIndex::from_pairs` builds keys from what it is given and drops names that have none.

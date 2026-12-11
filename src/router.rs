@@ -36,6 +36,7 @@ pub fn build_router(state: AppState, forwarded_allow_ips: Vec<IpNet>) -> Router 
         )
         .route("/", get(handlers::redirect_to_docs))
         .route(handlers::DATES_PATH, get(handlers::lk_rosenheim_handler))
+        .route(handlers::DISTRICTS_PATH, get(handlers::districts_handler))
         // Last `.layer()` = outermost = runs first. ip_middleware has to run
         // before trace_layer so the span already has client_ip.
         .layer(trace_layer)

@@ -282,14 +282,16 @@ fn test_the_2027_plan_is_indexed_as_printed() {
 // --- DistrictKey, the rule the index is keyed on ---
 
 #[test]
-fn test_district_key_is_whitespace_insensitive() {
+fn test_district_key_ignores_whitespace_and_case() {
     for spelling in [
         "Bad Aibling",
         "BadAibling",
         "B a d  Aibling",
         "  Bad Aibling ",
+        "bad aibling",
+        "BAD AIBLING",
     ] {
-        assert_eq!(key(spelling).as_str(), "BadAibling");
+        assert_eq!(key(spelling).as_str(), "badaibling");
     }
 }
 

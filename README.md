@@ -46,7 +46,7 @@ blaue_tonne_rust/
 ```
 
 **Key Files:**
-- `src/handlers.rs` – HTTP handlers (`health_check`, `lk_rosenheim_handler`)
+- `src/handlers.rs` – HTTP handlers (`health_check`, `lk_rosenheim_handler`, `districts_handler`)
 - `src/index.rs` – `DistrictIndex` and `build_index`, which reads every plan once at startup
 - `src/state.rs` – `AppState`, an `Arc<DistrictIndex>` and nothing else
 - `src/pdf_parser.rs` – PDF text extraction via `pdf_oxide`, row reconstruction, date parsing
@@ -66,7 +66,7 @@ A changed `plans.yaml` requires a restart. A corrected PDF under an *unchanged* 
 GET /lk_rosenheim?district=<name>
 ```
 
-Returns a JSON array of ISO-8601 datetime strings for the requested district.
+Returns a JSON array of ISO-8601 datetime strings for the requested district. Matching ignores whitespace and case (`bad aibling` finds "Bad Aibling").
 
 **Example:**
 ```bash
@@ -84,6 +84,13 @@ curl 'http://localhost:8080/lk_rosenheim?district=Aschau'
 There is no 5xx on this route: the plans are read at startup, so a running process has already proven it can read them.
 
 Errors carry a generic `{"detail": "..."}` message. Responses deliberately disclose **nothing** about where the data comes from: no upstream URLs, no library error text, and no hint that the dates are extracted from PDFs published by a third party. The real cause is logged.
+
+### List Districts
+```bash
+GET /lk_rosenheim/districts
+```
+
+Returns a JSON array of every district name the dates endpoint answers for, as printed in the plans, sorted.
 
 ### Health Check
 ```bash

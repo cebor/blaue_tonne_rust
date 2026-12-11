@@ -11,6 +11,7 @@ use crate::{errors, handlers};
     paths(
         handlers::health_check,
         handlers::lk_rosenheim_handler,
+        handlers::districts_handler,
     ),
     components(
         schemas(
